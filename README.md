@@ -1,83 +1,235 @@
-# ccp: code understanding for Claude Code, in few tokens
+# ccp
 
-A tree-sitter based CLI that answers "what is here and where" without
-reading whole files, edits code by symbol name, manages `.env` files without
-revealing values, and feeds a live graph of Claude's work to the codegraph
-app (`../codegraph`). Languages: Rust, TypeScript/JavaScript, Python.
+**Code understanding for Claude Code, in a fraction of the tokens.**
 
-```
-ccp overview [ROOT]                           git, languages, layout, manifests, dotfiles (key names only)
-ccp map [PATH...] [--pub] [--docs] [--limit N] [--generated]
-ccp outline FILE... [--pub]                   symbols with line ranges and docs
-ccp show SYMBOL [--in DIR] [--all]            Name, Type::method, Class.method, file:line, file:A-B
-ccp refs NAME [--in DIR] [--limit N]          syntax-aware references
-ccp deps [FILE] [--root DIR] [--symbols]      imports / importers, or whole graph + hubs
-ccp replace TARGET [--in DIR] [--dry-run] [--force]   < new code on stdin
-ccp insert --after|--before TARGET ...                < new code on stdin
-ccp env [list|check|set|rename|unset]         .env management, values never printed
-ccp watch [--interval S]                      stream file/git changes to the live feed
-```
+`ccp` is a small Rust CLI that parses your code with tree-sitter and answers
+the questions an AI coding agent keeps asking, *what is in this repo, where
+is this defined, who uses it, did my change break anything*, in compact,
+line-numbered text instead of whole files. It also edits code by symbol
+name, runs your type checkers and linters as one-line findings, and manages
+`.env` files without a single secret value ever entering the conversation.
 
-Measured: a 2 MB Rust repo maps to 18 KB; a 2.1 MB React frontend (600
-files, 220 of them a generated OpenAPI client) maps to 25 KB covering every
-directory. `outline` is ~10% of a file; `show` of a method is a few hundred
-bytes.
-
-`map` keeps output under `--limit` lines (default 400) by degrading: full
-signatures, then top-level only, then names (`Type{methods}`), then one line
-per directory. Generated files ("do not edit" headers) appear as a
-names-only API surface unless `--generated` is given.
-
-`replace`/`insert` refuse edits that would add syntax errors. Secret-looking
-constants (`API_KEY = "..."`) are masked in maps.
-
-`ccp env set KEY --gen sha256|hex:N|sha512|base64:N|base64url:N|alnum:N|uuid`
-generates from the OS RNG; `--stdin` and `--from FILE:KEY` also keep values
-out of the terminal. `ccp env check` compares files with letters
-(`set:A` = same value) instead of values.
-
-## Live view in codegraph
-
-Every call updates `~/.cache/ccp/live.json` (codegraph's graph format plus
-an activity log). The graph is rebuilt only when files change. In
-`../codegraph/ui`: `npm run dev` and open `http://localhost:5173/?live=1`, or
-click "Follow Claude (live)" in the Tauri app. Files Claude read, edited,
-changed and added are coloured, fresh events pulse, and the side panel lists
-every command and repo event. `ccp watch` captures changes made between
-calls (by any tool or editor). `CCP_LIVE=0` disables the feed.
-
-## Install / update
+Languages: **Rust, TypeScript/JavaScript, Python.** Honours `.gitignore`.
 
 ```
-./install.sh            # build + install binary to ~/.cargo/bin, skill to ~/.claude/skills/ccp
-./install.sh --pull     # git pull first, then install (update)
-./install.sh --check    # installed vs source versions
+$ ccp show engine.rs:Engine::sync_workspace
+== src/engine.rs:3064-3107 Engine::sync_workspace (method)
+    /// Pull the workspace repo now (single-repo mode only). Pipelines are re-read from disk on
+    /// every request, so new commits take effect immediately; cached analysis is dropped.
+    pub async fn sync_workspace(&self) -> Result<WorkspaceInfo> {
+        let mode = self.st().repo.clone();
+        …
+```
+
+## Why
+
+An agent that reads whole files to find one function pays for every line of
+them, and pays again when it re-reads after an edit. On a real 2.4 MB
+Rust/JS project ([measured](#numbers)):
+
+| To learn… | Reading files | With ccp |
+|---|---|---|
+| what the whole project contains | 2.4 MB | **17 KB** `ccp map` |
+| what is in a 217 KB file | 217 KB | **22 KB** `ccp outline` |
+| one method | 217 KB | **2 KB** `ccp show Type::method` |
+| every use of a type, across 10 files | grep + reads | **3 KB** `ccp refs Type` |
+| whether the workspace builds and lints clean | pages of `cargo clippy` | **one line**: `cargo clippy: ok` |
+
+Less context also means fewer turns: an exact symbol and its line range
+answer the question directly, so the agent doesn't have to look around.
+
+## Quick start
+
+```bash
+git clone git@github.com:tobiasborregaard/ccp.git
+cd ccp
+./install.sh        # binary -> ~/.cargo/bin/ccp, skill -> ~/.claude/skills/ccp, hooks
+```
+
+Needs a Rust toolchain (edition 2024, Rust 1.85+) and git. Start a new
+Claude Code session: the skill tells Claude when to reach for `ccp`, and the
+hooks keep it honest (see [Claude Code integration](#claude-code-integration)).
+
+```bash
+./install.sh --pull       # update from git, then install
+./install.sh --check      # installed vs source version
+./install.sh --no-hooks   # binary and skill only
 ./install.sh --uninstall
 ```
 
-## Test
+Tab completion, symbols included: `source <(COMPLETE=zsh ccp)` in `~/.zshrc`
+(bash: `COMPLETE=bash`).
+
+## A tour
+
+### Understand
+
+```bash
+ccp overview                 # git state, languages, layout, manifests, scripts, every config file (key names only)
+ccp map [PATH]               # every file with its definitions as one-line signatures
+ccp outline FILE...          # symbols with line ranges, fields and first doc line
+ccp show NAME                # the source of a definition, docs and attributes included
+ccp refs NAME                # where an identifier is used, from the syntax tree
+ccp deps [FILE]              # imports and importers, or the whole graph with its hub files
+```
+
+`ccp show` accepts whatever is quickest to type:
+
+| Form | Example |
+|---|---|
+| name | `ccp show parse_config` |
+| method | `ccp show Engine::run`, `ccp show Store.save` |
+| in one file | `ccp show src/engine.rs:Engine::run` |
+| file by its tail, if unique | `ccp show engine.rs:Engine::run` |
+| innermost symbol at a line | `ccp show src/engine.rs:120` |
+| a line range | `ccp show src/engine.rs:120-160` |
+| a file or directory | `ccp show src/tui` (its outline) |
+
+Ambiguous names list their candidates with `file:line`, which is often the
+fastest map of every layer a feature passes through.
+
+`ccp map` always fits in `--limit` lines (400): it degrades from full
+signatures to top-level names to `Type{methods}` to one line per directory.
+Generated code (a `do not edit` header, OpenAPI clients) shows as a
+names-only API surface. Secret-looking constants (`API_KEY = "…"`) are masked.
+
+`ccp refs` skips comments and strings, so its hits are real uses, and marks
+definitions with `def`.
+
+### Change
+
+```bash
+ccp replace Engine::run < new_run.rs          # swap a whole definition (docs and attributes included)
+ccp replace src/lib.rs:10-14 < lines.rs       # or any line range
+ccp insert --after Engine::run < method.rs    # add next to a symbol
+```
+
+Edits that would add syntax errors are refused and nothing is written
+(`--force` writes anyway, `--dry-run` previews).
+
+### Check
+
+```bash
+ccp check                    # every checker the project has, in parallel
+ccp check --changed          # warnings only for files you changed; errors from anywhere
+ccp check --tool tsc         # one tool
+ccp check src/pages          # findings under a path
+```
+
+Runs whatever the project has: `tsc` and `eslint` from `node_modules/.bin`,
+`cargo clippy --workspace --all-targets` (or `cargo check`), and `ruff` and
+`mypy` from the virtualenv. Each finding is one line plus the offending
+source line, errors first:
 
 ```
-cargo test
+cargo clippy: 1 error (1 in unchanged files, shown: the change likely caused it)  [changed files only: 1]
+src/tui/tests.rs:74:29 E0063 missing field `path` in initializer of `sources::SourceStatus`
+    | app.data.sources = vec![SourceStatus {
 ```
 
-## 0.3: check, agents, hooks, live view
+`--changed` filters warnings but never hides errors: adding a struct field
+breaks the test fixture you didn't touch, and that is exactly the error you
+need to see.
 
-- `ccp check [--changed] [--tool tsc]`: the project's tsc / eslint / cargo
-  clippy / ruff / mypy, one line per finding with its source line, errors first.
-  `--changed` narrows warnings to the changed files but keeps errors anywhere
-  (a changed type breaks its callers); cargo runs with `--workspace --all-targets`.
-- `ccp show file.rs:Type::method` and `ccp show engine.rs:Name` (the end of a
-  path, when one file matches) pick one of several same-named definitions.
-- `ccp agent <name> --task "..."`: names this session's work in the live view
-  (`CCP_AGENT=<name>` for subagents sharing a session).
-- `ccp ui [--ensure]`: the live view at http://localhost:6001 (built into the
-  binary: WebGPU, Canvas 2D fallback, no framework). Port 6000 is refused by
-  browsers. `ccp clear [--all]` empties the history.
-- `install.sh` also installs Claude Code hooks (`--no-hooks` to skip): the
-  session start launches the view and points Claude at ccp; `.env` files are
-  kept out of Read/Grep; a big whole-file Read is turned back to ccp once;
-  Read/Edit/Write show in the live view.
+### Secrets
 
-Tab completion (commands, flags, project symbols for `show`/`refs`, paths):
-add `source <(COMPLETE=zsh ccp)` to `~/.zshrc` (bash: `COMPLETE=bash`).
+The agent never needs to see a secret, so ccp never prints one:
+
+```bash
+ccp env                                      # key names per .env* file, empty ones marked
+ccp env check                                # key x file matrix: set:A / empty / missing (same letter = same value)
+ccp env set API_TOKEN --gen sha256           # also hex:N, sha512, base64:N, base64url:N, alnum:N, uuid
+ccp env set DB_URL --from .env.prod:DB_URL --file .env.staging
+ccp env set STRIPE_KEY --stdin --file .env   # for you to run: the value goes straight to the file
+ccp env rename OLD NEW
+ccp env unset KEY
+```
+
+File permissions are kept, and new files are created `0600`. With the hooks
+installed, `Read` and `Grep` refuse `.env` files outright.
+
+## Claude Code integration
+
+`install.sh` installs a skill (`~/.claude/skills/ccp/SKILL.md`) and hooks in
+`~/.claude/settings.json` (a backup is kept):
+
+- **Session start:** launches the live view and reminds Claude to use ccp.
+- **Before `Read`/`Grep`:** refuses `.env` files. A whole-file `Read` of a
+  source file over 300 lines is sent back once with a pointer to
+  `ccp outline` / `ccp show`; a second attempt, or a read with
+  offset/limit, goes through.
+- **After `Read`/`Edit`/`Write`:** records the file in the live view.
+
+### Several agents
+
+When work is split across subagents, each names itself so you can see who
+is working where:
+
+```bash
+ccp agent lead --task "fix the login flow"
+CCP_AGENT=tester ccp agent tester --task "regression tests"   # subagents prefix every call
+CCP_AGENT=tester ccp agent --done                              # and sign off at the end
+```
+
+### Live view
+
+Every ccp call, plus every `Read`/`Edit`/`Write` once the hooks are in, feeds
+a live graph of the project at **http://localhost:6001**. It shows files
+read, edited, changed and added, who touched them, tokens saved, and repo
+events such as commits. It is served by the binary itself (WebGPU with a
+Canvas 2D fallback, no framework). `ccp ui --ensure` starts it,
+`ccp watch` also captures changes made between calls, `ccp clear` resets
+the history, and `CCP_LIVE=0` turns it off.
+
+## Numbers
+
+Measured on a 2.4 MB, 68-file Rust + JavaScript project:
+
+| Command | Output | vs. source |
+|---|---|---|
+| `ccp map` | 17 KB | 0.7% of the repo |
+| `ccp map src/tui` | 14 KB | 2.9% of 493 KB |
+| `ccp outline src/engine.rs` | 22 KB | 10% of 217 KB |
+| `ccp show Engine::sync_workspace` | 2 KB | 0.9% of the file |
+| `ccp refs SourceStatus` (40 refs, 10 files) | 3 KB | — |
+| `ccp check` on a clean workspace | 17 bytes | — |
+
+Earlier measurements: a 2 MB Rust repo maps to 18 KB, and a 2.1 MB React
+frontend (600 files, 220 of them a generated API client) maps to 25 KB with
+every directory covered.
+
+## How it works
+
+- **Parsing:** tree-sitter grammars for Rust, TypeScript/TSX/JavaScript and
+  Python. Files are walked with `ignore` (gitignore-aware) and parsed in
+  parallel with `rayon`.
+- **Symbols:** one extractor turns every syntax tree into nested
+  definitions with byte and line ranges, doc comments, attributes and
+  decorators. `map`, `outline`, `show`, `replace` and `insert` all work from
+  that.
+- **References:** identifier nodes, never comments or strings. They match by
+  name, not by resolved binding.
+- **Dependencies:** Rust `mod` / `use crate::|self::|super::|<workspace
+  crate>::`; TS relative, `@/`, `~/` and `src/` imports; Python imports.
+- **Edits:** the new file is re-parsed before it is written. An edit that
+  adds syntax errors is refused unless you pass `--force`.
+
+## Limits
+
+- Three language families. Anything else: fall back to grep and line ranges.
+- `refs` is by name, so two unrelated `run` methods share hits. Narrow with
+  `--in DIR` or qualified `show` targets.
+- JS written as anonymous callbacks (`route(/^\/x$/, async () => …)`) and
+  big template literals outlines thinly. Grep for the route string instead.
+
+## Development
+
+```bash
+cargo test           # unit tests + CLI tests against fixtures in tests/fixtures
+ccp check            # ccp checks itself
+```
+
+Code map: `src/main.rs` (CLI), `symbols.rs` (extraction), `target.rs`
+(resolving `show`/`replace` targets), `edit.rs` (replace/insert),
+`check.rs`, `env.rs`, `imports.rs` (deps), `overview.rs`, `live.rs` +
+`ui.rs` (live view), `hook.rs` (Claude Code hooks).
