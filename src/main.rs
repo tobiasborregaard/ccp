@@ -7,6 +7,7 @@ mod imports;
 mod lang;
 mod live;
 mod overview;
+mod script;
 mod symbols;
 mod target;
 mod ui;
@@ -125,6 +126,19 @@ enum Cmd {
         #[arg(long)]
         force: bool,
         /// Report what would change without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Apply an edit script from stdin: `@ <target> <op> [args]` headers
+    /// (ops: end, start, after "m", before "m", replace "m", delete "m",
+    /// sub "old" "new"), each followed by the new lines. All or nothing.
+    Edit {
+        #[arg(long = "in", default_value = ".")]
+        within: PathBuf,
+        /// Write even if the result has new syntax errors.
+        #[arg(long)]
+        force: bool,
+        /// Print a diff instead of writing.
         #[arg(long)]
         dry_run: bool,
     },
@@ -261,6 +275,7 @@ fn main() {
         Cmd::Env { cmd } => env_cmd(cmd),
         Cmd::Replace { target, within, force, dry_run } => edit::read_stdin()
             .and_then(|code| edit::apply(edit::Place::Replace, &target, &within, &code, force, dry_run)),
+        Cmd::Edit { within, force, dry_run } => edit::read_stdin().and_then(|s| script::run(&s, &within, force, dry_run)),
         Cmd::Insert { after, before, within, force, dry_run } => {
             let (place, target) = match (after, before) {
                 (Some(a), _) => (edit::Place::After, a),

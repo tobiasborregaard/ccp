@@ -214,6 +214,31 @@ fn replace_and_insert_by_symbol() {
 }
 
 #[test]
+fn edit_script_applies_all_or_nothing() {
+    let dir = scratch("script");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let src = "struct S {\n    a: u32,\n}\n\nimpl S {\n    fn f(&self) -> u32 {\n        let x = 1;\n        x\n    }\n}\n";
+    std::fs::write(dir.join("src/a.rs"), src).unwrap();
+
+    let script = "@ a.rs:S end\nb: u32,\n@ S::f after \"let x\"\nlet y = 2;\n@ S::f replace \"        x\"\nx + y\n";
+    // A marker that matches nothing: nothing written, the failing header named.
+    let (ok, _, err) = run_in(&dir, &["edit"], &script.replace("let x", "let q"), &[]);
+    assert!(!ok && err.contains("script line 3") && err.contains("nothing written"), "{err}");
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), src);
+
+    let (ok, out, err) = run_in(&dir, &["edit", "--dry-run"], script, &[]);
+    assert!(ok, "{err}");
+    assert!(out.contains("+        x + y") && out.ends_with("dry run, nothing written\n"), "{out}");
+    let (ok, out, err) = run_in(&dir, &["edit"], script, &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "src/a.rs: 3 edits, +3 -1 (lines 3, 9-10)\nsyntax ok\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src/a.rs")).unwrap(),
+        "struct S {\n    a: u32,\n    b: u32,\n}\n\nimpl S {\n    fn f(&self) -> u32 {\n        let x = 1;\n        let y = 2;\n        x + y\n    }\n}\n"
+    );
+}
+
+#[test]
 fn env_commands_never_print_values() {
     let dir = scratch("env");
     std::fs::write(dir.join(".env"), "# db\nDB_PASS=hunter2secret\nexport EMPTY=\nURL=\"http://x y\"\n").unwrap();
