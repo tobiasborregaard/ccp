@@ -632,8 +632,12 @@ async function poll() {
   if (doc.root === S.root && doc.fingerprint === S.fingerprint && lastT === S.lastT) return; // nothing new
   const graphChanged = doc.root !== S.root || doc.fingerprint !== S.fingerprint;
   const firstLoad = doc.root !== S.root;
+  const switched = firstLoad && S.root !== null;
   if (graphChanged) setGraph(doc);
-  const fresh = firstLoad ? [] : doc.activity.filter((a) => a.t > S.lastT);
+  // opening the page shows history quietly; switching to another project while open
+  // still animates what just happened there (the edit that caused the switch)
+  const since = !firstLoad ? S.lastT : switched ? Date.now() - 10000 : Infinity;
+  const fresh = doc.activity.filter((a) => a.t > since);
   S.doc = doc; S.fingerprint = doc.fingerprint; S.lastT = lastT;
   $("proj").textContent = doc.root.replace(/^\/home\/[^/]+/, "~");
   document.title = `ccp live · ${base(doc.root)}`;
