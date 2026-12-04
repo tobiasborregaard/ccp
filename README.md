@@ -236,4 +236,6 @@ Code map: `src/main.rs` (CLI), `symbols.rs` (extraction), `target.rs`
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+GPL-3.0-or-later, see [LICENSE](LICENSE). You can use, study, change and
+share ccp freely. If you distribute it or a modified version, you must
+share the source under the same license.
