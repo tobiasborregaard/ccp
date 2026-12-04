@@ -3,6 +3,8 @@ name = "ccp"
 version = "0.3.0"
 edition = "2024"
 description = "Token-efficient code understanding CLI for Claude Code"
+license = "MIT"
+repository = "https://github.com/tobiasborregaard/ccp"
 
 [[bin]]
 name = "ccp"

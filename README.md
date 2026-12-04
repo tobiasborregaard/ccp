@@ -233,3 +233,7 @@ Code map: `src/main.rs` (CLI), `symbols.rs` (extraction), `target.rs`
 (resolving `show`/`replace` targets), `edit.rs` (replace/insert),
 `check.rs`, `env.rs`, `imports.rs` (deps), `overview.rs`, `live.rs` +
 `ui.rs` (live view), `hook.rs` (Claude Code hooks).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
