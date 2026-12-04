@@ -68,8 +68,8 @@ Tab completion, symbols included: `source <(COMPLETE=zsh ccp)` in `~/.zshrc`
 ccp overview                 # git state, languages, layout, manifests, scripts, every config file (key names only)
 ccp map [PATH]               # every file with its definitions as one-line signatures
 ccp outline FILE...          # symbols with line ranges, fields and first doc line
-ccp show NAME                # the source of a definition, docs and attributes included
-ccp refs NAME                # where an identifier is used, from the syntax tree
+ccp show NAME...             # the source of definitions, docs and attributes included
+ccp refs NAME...             # where identifiers are used, from the syntax tree
 ccp deps [FILE]              # imports and importers, or the whole graph with its hub files
 ```
 
@@ -94,12 +94,54 @@ Generated code (a `do not edit` header, OpenAPI clients) shows as a
 names-only API surface. Secret-looking constants (`API_KEY = "…"`) are masked.
 
 `ccp refs` skips comments and strings, so its hits are real uses, and marks
-definitions with `def`.
+definitions with `def`. Both take several targets per call. Output is capped
+with a `… N more (use …)` footer (outline 400 lines, refs 80 hits), but a
+definition you asked for by name is always printed whole.
 
 ### Change
 
+For an agent, output tokens are the expensive ones, and a classic edit
+repeats old code just to find its place. `ccp edit` sends only the new
+lines: each edit is anchored by a symbol and a short marker, and a whole
+step's edits, across files, go in one call.
+
 ```bash
-ccp replace Engine::run < new_run.rs          # swap a whole definition (docs and attributes included)
+ccp edit <<'EOF'
+@ model.rs:Status end
+pub path: String,
+@ engine.rs:Engine::sync after "let cfg ="
+let retries = cfg.retries;
+@ Engine::sync sub "timeout: 5" "timeout: 30"
+@ Engine::sync delete "dbg!("
+EOF
+```
+```
+src/model.rs: 1 edit, +1 -0 (line 3)
+src/engine.rs: 3 edits, +2 -2 (lines 6-7)
+syntax ok
+may need updating: 1 struct literal of Status (fields +path)
+  src/main.rs:5  let s = Status { name: "a".into() };
+```
+
+- **Ops:** `end`/`start` (a new field, method or statement), `after`,
+  `before` and `replace "marker"`, `delete "marker"`, `sub "old" "new"`.
+  A marker is a short piece of one line that must be unique inside the
+  symbol; otherwise ccp lists the candidates.
+- **Indentation:** bodies are written at column 0 and re-indented to fit
+  where they land.
+- **All or nothing:** every edit is resolved and applied in memory, each
+  touched file is syntax-checked, and only then is everything written.
+  `--dry-run` shows a compact diff.
+- **Impact hints:** when a struct's fields or a function's parameters
+  change, the output lists the struct literals and call sites that no
+  longer fit (Rust, Python, TS/JS), so the follow-up fix needs no extra
+  lookup.
+
+Whole definitions can be swapped or added directly; these give the same
+hints:
+
+```bash
+ccp replace Engine::run < new_run.rs          # swap a definition (docs and attributes included)
 ccp replace src/lib.rs:10-14 < lines.rs       # or any line range
 ccp insert --after Engine::run < method.rs    # add next to a symbol
 ```
@@ -231,6 +273,7 @@ ccp check            # ccp checks itself
 
 Code map: `src/main.rs` (CLI), `symbols.rs` (extraction), `target.rs`
 (resolving `show`/`replace` targets), `edit.rs` (replace/insert),
+`script.rs` (`ccp edit`), `impact.rs` (may-need-updating hints),
 `check.rs`, `env.rs`, `imports.rs` (deps), `overview.rs`, `live.rs` +
 `ui.rs` (live view), `hook.rs` (Claude Code hooks).
 

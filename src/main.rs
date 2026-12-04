@@ -75,8 +75,8 @@ enum Cmd {
         /// Where to search (default: .)
         #[arg(long = "in", default_value = ".")]
         within: PathBuf,
-        /// Print every match in full even when there are many, and long
-        /// symbols without cutting them off.
+        /// Print every match in full even when there are many, and whole
+        /// file/directory outlines without cutting them off.
         #[arg(long)]
         all: bool,
     },
@@ -684,7 +684,8 @@ fn cap_lines(out: String, limit: usize, how: &str) -> String {
     kept
 }
 
-/// Lines `show` prints before cutting off (`--all` prints everything).
+/// Lines `show` prints of a file or directory outline before cutting off (`--all` prints
+/// everything). Definitions are always printed whole.
 const SHOW_LINES: usize = 400;
 /// Definitions `show` lists when a name is ambiguous.
 const SHOW_LIST: usize = 30;
@@ -728,7 +729,8 @@ fn show(query: &str, within: &Path, all: bool) -> anyhow::Result<String> {
         out.push_str(&src[h.start..h.end]);
         out.push('\n');
     }
-    Ok(if all { out } else { cap_lines(out, SHOW_LINES, "--all, or show FILE:A-B for a range") })
+    // definitions are never cut: they were asked for by name, and `replace` takes them back whole
+    Ok(out)
 }
 
 fn env_cmd(cmd: Option<EnvCmd>) -> anyhow::Result<String> {

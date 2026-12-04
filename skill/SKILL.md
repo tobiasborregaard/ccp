@@ -16,8 +16,8 @@ files and before `grep` for identifiers. Run `ccp <cmd> --help` for flags.
 | What is this project? (git, languages, layout, scripts, deps, every dotfile/config with key names, never values) | `ccp overview` |
 | What is in this repo / directory? | `ccp map [path]` (`--pub` API only, `--docs` doc lines) |
 | What is in this file? | `ccp outline <file>` (line ranges, fields, first doc line) |
-| Show this function / type | `ccp show Name`, `Type::method`, `Class.method`, `file:line`, `file:A-B` |
-| Where is it used? | `ccp refs name [--in dir]` (no hits in comments/strings; `def` marks definitions) |
+| Show this function / type | `ccp show Name`, `Type::method`, `Class.method`, `file:line`, `file:A-B`; several at once: `ccp show A B::m file.rs:120` |
+| Where is it used? | `ccp refs name [more names] [--in dir]` (no hits in comments/strings; `def` marks definitions) |
 | Who imports this file, what does it import? | `ccp deps <file>` |
 | How is the project wired, which files are hubs? | `ccp deps` |
 
@@ -46,10 +46,11 @@ message. `refs` skips strings, so `Grep` for the string
 follow the calls with `ccp show`. The candidate list of an ambiguous
 `ccp show name` is a quick map of every layer (trait, impls, handler).
 
-**Changing a type's fields or a function's signature?** Run `ccp refs Type`
-(or the function name) first: it lists every construction and call site,
-test fixtures included. Struct literals in tests are the usual miss. Then
-`ccp check`, then the tests.
+**Changing a type's fields or a function's signature?** Make the change
+with `ccp edit` (or `replace`/`insert`): its output ends with
+`may need updating:` and the struct literals or call sites that no longer
+fit, test fixtures included. Fix those in the same next `ccp edit`, then
+`ccp check`, then the tests. No such lines: nothing else needs the change.
 
 **Two definitions with the same name?** (a trait method and the inherent
 one, `Engine::run` in two files) Use `ccp show engine.rs:Engine::run` or
@@ -61,20 +62,56 @@ shell's cwd can reset between calls: start each command with
 
 ## Change
 
-Whole-symbol edits without reading the file or sending the old text:
+Output tokens are the expensive ones, so send only the new lines. **`ccp edit`
+is the default way to change code**: many edits in one call, each anchored
+by a symbol plus a short marker, all or nothing.
+
+```bash
+ccp edit <<'EOF'
+@ engine.rs:Engine::sync after "let cfg ="
+let retries = cfg.retries;
+@ SourceStatus end
+pub path: String,
+@ src/lib.rs start
+use std::io;
+@ Engine::sync replace "old_call("
+new_call(x)?;
+@ Engine::sync delete "dbg!("
+@ Engine::sync sub "timeout: 5" "timeout: 30"
+EOF
+```
+
+- Header: `@ <target> <op> [args]`. Target: anything `ccp show` takes
+  (`Name`, `Type::method`, `file:Name`, `engine.rs:Name`) or a file path
+  (the whole file). The body is every line up to the next `@ ` header.
+- Ops: `end`/`start` (after the last / before the first member or
+  statement: a new field, method or statement; for a file, end of file /
+  after the imports), `after`/`before`/`replace "marker"`,
+  `delete "marker"` (no body), `sub "old" "new"` (no body; old must occur
+  once in the symbol).
+- A marker is a short substring of ONE line, unique in the symbol. If it
+  matches nothing or several lines, ccp lists the candidates and writes
+  nothing. Use `\"` for a quote inside a marker.
+- Write bodies at column 0: they are re-indented to the anchor. A leading
+  empty body line gives a blank line before it. A body line that really
+  starts with `@ ` is written `\@ `.
+- `end` of a function goes before its closing brace, after a tail
+  expression: to add a statement before `Ok(x)`, use `before "Ok(x)"`.
+- Nothing is written if any edit fails or adds syntax errors (`--force`
+  writes anyway); `--dry-run` prints a compact diff. The output is one line
+  per file plus any `may need updating:` hints: trust it and don't re-read.
+
+Rewriting a whole definition is simpler with `replace`, and adding one next
+to another with `insert`:
 
 ```bash
 ccp replace Type::method <<'EOF'
-    /// New docs.
     pub fn method(&self) -> u32 {
         42
     }
 EOF
 ccp insert --after Type::method <<'EOF'
     pub fn other(&self) {}
-EOF
-ccp insert --before main <<'EOF'
-use std::fmt;
 EOF
 ccp replace src/lib.rs:10-14 <<'EOF'   # any line range
 ...
@@ -86,9 +123,8 @@ EOF
   indentation.
 - Ambiguous names fail and list the candidates. Qualify them (`Type::name`),
   narrow with `--in dir`, or use `file:line`.
-- An edit that would add syntax errors is refused and nothing is written.
-  `--dry-run` reports without writing.
-- For a one-line tweak inside a big function, the Edit tool is still cheaper.
+- Avoid Python/sed find-and-replace scripts and the Edit tool with long old
+  text: both repeat code you didn't change. Never Read a file just to edit it.
 
 ## Secrets and .env
 
@@ -173,11 +209,15 @@ the current one.
 - Quiet commands: `cargo build -q`, `cargo test -q 2>&1 | tail -20`,
   `npm run build --silent`, `git status --short`, `git diff --stat` before a
   full diff, `git log --oneline -10`.
-- Cap output: `| head -50`, `| tail -30`, `--limit`. Write big outputs to a
-  scratch file and read only the part you need.
+- ccp caps its own output (outline 400 lines, refs 80 hits, ambiguous
+  `show` lists 30) with a `… N more (use …)` footer: don't pipe it into
+  `head`. Definitions from `show` are never cut. For other commands:
+  `| tail -30`, or write big outputs to a scratch file and read the part
+  you need.
 - Batch independent tool calls in one message; don't spawn subagents for
   lookups that `ccp` answers in one call.
-- Prefer one `ccp replace` of a function over several overlapping Edits.
+- One `ccp edit` script for all the small changes of a step; one `ccp show A B C`
+  for all the definitions you need.
 
 ## Live view
 

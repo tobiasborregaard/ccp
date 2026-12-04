@@ -657,6 +657,7 @@ fn reindent(body: &[String], ind: &str) -> String {
 /* ------------------------------------------------------------ */
 
 pub fn run(script: &str, within: &Path, force: bool, dry_run: bool) -> anyhow::Result<String> {
+    let mut hints = String::new();
     let edits = parse(script)?;
     let mut states: BTreeMap<PathBuf, FileState> = BTreeMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
@@ -712,9 +713,11 @@ pub fn run(script: &str, within: &Path, force: bool, dry_run: bool) -> anyhow::R
             out.push_str(&diff(st));
         }
         out.push_str(&summary(st));
+        hints.push_str(&crate::impact::report(&crate::impact::project_root(&st.path), &st.path, &st.orig_text, &st.final_text()).unwrap_or_default());
     }
     if dry_run {
         out.push_str("dry run, nothing written\n");
+        out.push_str(&hints);
         return Ok(out);
     }
 
@@ -752,6 +755,7 @@ pub fn run(script: &str, within: &Path, force: bool, dry_run: bool) -> anyhow::R
     } else {
         out.push_str(&format!("written despite: {} (--force)\n", syntax.join("; ")));
     }
+    out.push_str(&hints);
     Ok(out)
 }
 
