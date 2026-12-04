@@ -1,0 +1,793 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ccp live</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<style>
+  :root {
+    --bg: #1a1915; --panel: rgb(33 32 28 / 0.86); --line: #34322c; --text: #f0eee6; --muted: #a8a59b;
+    --clay: #d97757; --kraft: #d4a27f; --gold: #e3c16f; --sage: #8fa876; --sky: #6a9bcc;
+    --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 var(--sans); overflow: hidden; }
+  #stage { position: fixed; inset: 0 360px 0 0; cursor: grab; }
+  #stage.drag { cursor: grabbing; }
+  #grid { position: absolute; inset: 0; pointer-events: none;
+    background-image: radial-gradient(circle, rgb(240 238 230 / 0.05) 1px, transparent 1.4px); }
+  #vignette { position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 45%, rgb(217 119 87 / 0.06), transparent 60%), radial-gradient(ellipse at center, transparent 55%, rgb(0 0 0 / 0.35)); }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #labels { pointer-events: none; }
+  #badges { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .badge { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 5px; padding: 2px 8px 2px 5px;
+    border-radius: 999px; background: rgb(26 25 21 / 0.9); border: 1px solid var(--c); color: var(--c);
+    font: 10.5px var(--mono); white-space: nowrap; opacity: 0; transition: opacity .3s; will-change: transform; }
+  .badge b { color: var(--text); font-weight: 400; opacity: .9; }
+  .badge.anon { border-style: dashed; }
+  .badge.idle { filter: grayscale(.7) brightness(.7); }
+  .badge svg, .roster svg, .entry .who svg { filter: drop-shadow(0 0 3px var(--c)); }
+  .badge::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 1px; height: 6px; background: var(--c); opacity: .7; }
+
+  #hud { position: fixed; left: 16px; top: 14px; display: grid; gap: 8px; pointer-events: none; max-width: 560px; }
+  .saved { position: relative; justify-self: start; padding: 10px 14px 9px; background: rgb(26 25 21 / 0.72); backdrop-filter: blur(6px); }
+  .saved::before, .saved::after { content: ""; position: absolute; width: 10px; height: 10px; border: solid var(--clay); }
+  .saved::before { top: 0; left: 0; border-width: 1.5px 0 0 1.5px; }
+  .saved::after { right: 0; bottom: 0; border-width: 0 1.5px 1.5px 0; }
+  .label { font: 10px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+  .big { font: 600 30px/1.1 var(--mono); font-variant-numeric: tabular-nums; text-shadow: 0 0 18px rgb(217 119 87 / .35); }
+  .sub { font: 11px var(--mono); color: var(--muted); }
+  .stats { font: 11px var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  .stats b { color: var(--text); font-weight: 600; }
+  .now { font: 13px var(--mono); color: var(--text); display: flex; gap: 8px; white-space: nowrap; }
+  .now .p { color: var(--clay); }
+  .now .t { overflow: hidden; border-right: 1.5px solid var(--clay); padding-right: 2px; animation: type .7s steps(40) both, caret .9s step-end infinite; }
+  @keyframes type { from { max-width: 0; } to { max-width: 80ch; } }
+  @keyframes caret { 50% { border-color: transparent; } }
+  .roster { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font: 11px var(--mono); }
+  .roster li { display: grid; grid-template-columns: 16px auto auto 1fr; gap: 8px; align-items: center; padding: 3px 10px 3px 6px;
+    border-left: 2px solid var(--c); background: linear-gradient(90deg, color-mix(in srgb, var(--c) 14%, transparent), transparent 80%); opacity: .55; }
+  .roster li.on { opacity: 1; }
+  .roster .ic { color: var(--c); display: flex; }
+  .roster .at { color: var(--muted); }
+  .roster .task { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; }
+
+  #side { position: fixed; top: 0; right: 0; bottom: 0; width: 360px; background: #1e1d19; border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+  .head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); font: 11px var(--mono); text-transform: uppercase; letter-spacing: .1em; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sage); box-shadow: 0 0 8px var(--sage); animation: blink 2s ease-in-out infinite; }
+  .dot.off { background: var(--muted); box-shadow: none; animation: none; }
+  @keyframes blink { 50% { opacity: .35; } }
+  .head .proj { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: none; letter-spacing: 0; }
+  .head label { display: flex; align-items: center; gap: 4px; cursor: pointer; color: var(--muted); }
+  .tools { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+  .tools .legend { flex: 1; padding: 0; border: 0; }
+  .tools button { all: unset; cursor: pointer; white-space: nowrap; font: 10px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); border: 1px solid var(--line); padding: 2px 6px; border-radius: 4px; }
+  .tools button:hover { color: var(--clay); border-color: var(--clay); }
+  .head button { all: unset; cursor: pointer; color: var(--muted); border: 1px solid var(--line); padding: 1px 6px; border-radius: 4px; }
+  .head button:hover { color: var(--clay); border-color: var(--clay); }
+  .head input { accent-color: var(--clay); margin: 0; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; padding: 8px 14px; border-bottom: 1px solid var(--line); font: 10px var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
+  .legend i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
+  #log { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  .entry { padding: 9px 14px; border-bottom: 1px solid #2b2a25; }
+  .entry.fresh { animation: fresh 1.6s ease-out; }
+  @keyframes fresh { from { background: rgb(217 119 87 / .16); } }
+  .row { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+  .time { color: var(--muted); font: 11px var(--mono); flex: none; }
+  .cmd { font: 600 11px var(--mono); flex: none; }
+  .args { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+  .sv { margin-left: auto; flex: none; font: 11px var(--mono); color: var(--sage); }
+  .who { display: flex; align-items: center; gap: 4px; margin-top: 2px; font: 11px var(--mono); color: var(--c); }
+  .files { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 2px 8px; }
+  .files button { all: unset; cursor: pointer; color: var(--clay); font-size: 12px; }
+  .files button:hover { text-decoration: underline; }
+  .empty { padding: 20px 14px; color: var(--muted); }
+  #tip { position: fixed; pointer-events: none; padding: 4px 8px; background: rgb(26 25 21 / .95); border: 1px solid var(--line); font: 11px var(--mono); display: none; z-index: 5; }
+  #wait { position: fixed; inset: 0 360px 0 0; display: grid; place-content: center; text-align: center; color: var(--muted); font: 13px var(--mono); }
+  #gpu { position: fixed; left: 16px; bottom: 12px; font: 10px var(--mono); color: var(--muted); letter-spacing: .12em; text-transform: uppercase; opacity: .6; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="grid"></div>
+  <canvas id="gl"></canvas>
+  <canvas id="labels"></canvas>
+  <div id="vignette"></div>
+  <div id="badges"></div>
+</div>
+<div id="hud"></div>
+<aside id="side">
+  <div class="head">
+    <span class="dot" id="dot"></span><span>Live</span><span class="proj" id="proj"></span>
+    <label title="Move the camera to each new file when it is off screen"><input type="checkbox" id="follow" checked /> follow</label>
+    <label title="Only touched files and their closest neighbours"><input type="checkbox" id="focus" /> focus</label>
+    <label title="Stop taking updates"><input type="checkbox" id="pause" /> pause</label>
+  </div>
+  <div class="tools">
+    <div class="legend" id="legend"></div>
+    <button id="idle" title="Remove agents that are not active right now (ccp agent --prune)">clear idle</button>
+    <button id="clear" title="Clear this project's history (ccp clear)">clear</button>
+  </div>
+  <ol id="log"></ol>
+</aside>
+<div id="tip"></div>
+<div id="wait">waiting for ccp…<br /><br />run any ccp command in a project</div>
+<div id="gpu"></div>
+
+<script type="module">
+"use strict";
+/* ================= constants ================= */
+const POLL_MS = 1000;
+const MARK_WINDOW = 10 * 60 * 1000;
+const AGENT_ACTIVE = 2 * 60 * 1000;
+/** Agents with nothing new for this long leave the view on their own. */
+const AGENT_GONE = 10 * 60 * 1000;
+const TRAIL_STEPS = 8;
+const NEIGHBORS = 5;
+const BYTES_PER_TOKEN = 4;
+const MARK = { read: "#f0eee6", edit: "#d97757", changed: "#e3c16f", added: "#8fa876" };
+const REPO = "#6a9bcc";
+const BG = [0x1a / 255, 0x19 / 255, 0x15 / 255];
+const FOLDERS = ["#8d7f6e", "#7c8a70", "#8a7466", "#6f8290", "#93865c", "#7d7591", "#86786f", "#6d8b84", "#94735e", "#7f8063"];
+const AGENT_COLORS = ["#d97757", "#6a9bcc", "#8fa876", "#e3c16f", "#bcb9d6", "#7fc6c0", "#d4a27f", "#c97c9d"];
+const TOOL_EVENTS = new Set(["read", "edit", "multiedit", "write", "notebookedit"]);
+
+const $ = (id) => document.getElementById(id);
+const rgb = (hex) => [parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255];
+const base = (p) => p.slice(p.lastIndexOf("/") + 1);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const fmt = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const hash = (s) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
+
+/* ================= agent icons ================= */
+const ICONS = {
+  spark: "M12 3 L13.6 10.4 L21 12 L13.6 13.6 L12 21 L10.4 13.6 L3 12 L10.4 10.4 Z",
+  person: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4.5 20.5c1.2-3.6 4.1-5.5 7.5-5.5s6.3 1.9 7.5 5.5",
+  compass: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M15.5 8.5l-2 5-5 2 2-5z",
+  magnifier: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M15.5 15.5L21 21",
+  flask: "M9 3h6 M10 3v6l-5.5 9.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3 M7.5 15h9",
+  blueprint: "M4 4h16v16H4z M4 10h16 M10 10v10 M14 14h3 M14 17h3",
+  wrench: "M14.5 6.5a4 4 0 0 0-5.3 5L4 16.7 7.3 20l5.2-5.2a4 4 0 0 0 5-5.3l-2.4 2.4-2.6-.4-.4-2.6z",
+  shield: "M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z M9 12l2 2 4-4",
+  book: "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5",
+  rocket: "M12 2.5c3 2 4.5 5.5 4.5 9.5l-2 3h-5l-2-3c0-4 1.5-7.5 4.5-9.5z M12 9.5h.01 M9.5 15l-2.5 4 3-.5 M14.5 15l2.5 4-3-.5",
+  bug: "M8 9a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0z M12 9v9 M4 10l4 1 M20 10l-4 1 M4 16h4 M20 16h-4 M9 5L7.5 3 M15 5l1.5-2",
+  robot: "M6 8h12v10H6z M12 8V4 M12 4h.01 M9.5 12.5h.01 M14.5 12.5h.01 M9.5 15.5h5 M3.5 12v3 M20.5 12v3",
+  chip: "M7 7h10v10H7z M10 10h4v4h-4z M9 3v4 M15 3v4 M9 17v4 M15 17v4 M3 9h4 M3 15h4 M17 9h4 M17 15h4",
+  orbit: "M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M3 12c0-2.2 4-4 9-4s9 1.8 9 4-4 4-9 4-9-1.8-9-4z",
+  hex: "M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z M12 8v8 M8.5 10l7 4 M15.5 10l-7 4",
+  radar: "M12 21a9 9 0 1 1 9-9 M12 16a4 4 0 1 1 4-4 M12 12l6-6",
+};
+const ROLES = [[/explor|scout|map/, "compass"], [/review|audit|search|find|inspect/, "magnifier"], [/test|qa|verif/, "flask"],
+  [/plan|architect|design/, "blueprint"], [/fix|build|refactor|implement|code/, "wrench"], [/secur|guard|auth/, "shield"],
+  [/doc|write|readme/, "book"], [/deploy|ship|release/, "rocket"], [/debug|bug|trace/, "bug"]];
+function icon(agent, size = 13) {
+  const n = agent.toLowerCase();
+  let k = n === "you" ? "person" : n === "claude" || n.startsWith("claude-") ? "spark" : null;
+  for (const [re, name] of ROLES) if (!k && re.test(n)) k = name;
+  k ??= ["robot", "chip", "orbit", "hex", "radar"][hash(n) % 5];
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[k]}"/></svg>`;
+}
+
+/* ================= state ================= */
+const S = {
+  doc: null, root: null, fingerprint: null, lastT: 0,
+  nodes: new Map(),          // id -> {id, x, y, vx, vy, mob, deg, folder, r}
+  edges: [],                 // {s, t} node objects
+  adj: new Map(),            // id -> Set(id)
+  alpha: 0,
+  cam: { x: 0, y: 0, z: 1 }, camTo: null, lastMove: 0, userUntil: 0,
+  marks: new Map(), latest: null, shocks: [], agents: [], trails: [], agentColor: new Map(),
+  focus: false, follow: true, paused: false, hover: null,
+};
+
+/* ================= renderer: WebGPU, else Canvas 2D ================= */
+let glCanvas = $("gl");
+const labelCanvas = $("labels"), stage = $("stage");
+/** A canvas that had a WebGPU context can never give a 2D one (or a new
+ * device): swap in a fresh element. */
+function freshCanvas() {
+  const c = document.createElement("canvas");
+  c.id = "gl";
+  glCanvas.replaceWith(c);
+  glCanvas = c;
+}
+let R = null;
+
+const WGSL = /* wgsl */ `
+struct U { view: vec4f, cam: vec4f };
+@group(0) @binding(0) var<uniform> u: U;
+fn toClip(p: vec2f) -> vec4f { return vec4f(p.x / u.view.x * 2.0 - 1.0, 1.0 - p.y / u.view.y * 2.0, 0.0, 1.0); }
+fn toScreen(w: vec2f) -> vec2f { return (w - u.cam.xy) * u.cam.z + u.view.xy * 0.5; }
+
+struct EO { @builtin(position) pos: vec4f, @location(0) color: vec4f, @location(1) side: f32, @location(2) hw: f32 };
+@vertex fn ve(@builtin(vertex_index) vi: u32, @location(0) a: vec4f, @location(1) c: vec4f, @location(2) w: f32) -> EO {
+  let p0 = toScreen(a.xy); let p1 = toScreen(a.zw);
+  let d = normalize(p1 - p0 + vec2f(0.0001, 0.0));
+  let n = vec2f(-d.y, d.x);
+  var k = array<vec2f, 6>(vec2f(0., -1.), vec2f(1., -1.), vec2f(1., 1.), vec2f(0., -1.), vec2f(1., 1.), vec2f(0., 1.));
+  let hw = w * 0.5 + 1.0;
+  let p = mix(p0, p1, k[vi].x) + n * k[vi].y * hw;
+  var o: EO; o.pos = toClip(p); o.color = c; o.side = k[vi].y * hw; o.hw = w * 0.5; return o;
+}
+@fragment fn fe(i: EO) -> @location(0) vec4f {
+  let a = i.color.a * clamp(i.hw + 0.5 - abs(i.side), 0.0, 1.0);
+  return vec4f(i.color.rgb * a, a);
+}
+
+struct NO { @builtin(position) pos: vec4f, @location(0) local: vec2f, @location(1) color: vec4f, @location(2) prm: vec4f };
+@vertex fn vn(@builtin(vertex_index) vi: u32, @location(0) pr: vec4f, @location(1) c: vec4f, @location(2) extra: vec2f) -> NO {
+  let center = toScreen(pr.xy);
+  let r = max(pr.z * u.cam.z, 1.6);
+  let ext = r * (1.0 + pr.w * 2.2) + 4.0;
+  var k = array<vec2f, 6>(vec2f(-1., -1.), vec2f(1., -1.), vec2f(1., 1.), vec2f(-1., -1.), vec2f(1., 1.), vec2f(-1., 1.));
+  var o: NO; o.pos = toClip(center + k[vi] * ext); o.local = k[vi] * ext; o.color = c;
+  o.prm = vec4f(r, pr.w, extra.x, extra.y); return o;
+}
+@fragment fn fn_(i: NO) -> @location(0) vec4f {
+  let d = length(i.local); let r = i.prm.x; let glow = i.prm.y; let ring = i.prm.z; let hollow = i.prm.w;
+  if (hollow > 0.5) {
+    let a = i.color.a * clamp(1.2 - abs(d - r), 0.0, 1.0);
+    return vec4f(i.color.rgb * a, a);
+  }
+  let fill = clamp(r - d + 0.5, 0.0, 1.0) * i.color.a;
+  let ringA = ring * clamp(1.0 - abs(d - (r + 2.6)), 0.0, 1.0);
+  let g = glow * exp(-pow(max(d - r, 0.0) / max(r * 1.1, 4.0), 2.0)) * 0.55 * (1.0 - clamp(r - d + 0.5, 0.0, 1.0));
+  let rgbc = i.color.rgb * (fill + g) + vec3f(0.94, 0.93, 0.9) * ringA;
+  return vec4f(rgbc, min(fill + g + ringA, 1.0));
+}`;
+
+const GPU_REFS = [];
+async function initGPU() {
+  if (new URLSearchParams(location.search).get("renderer") === "2d" || !navigator.gpu) return null;
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return null;
+  const device = await adapter.requestDevice();
+  // Hold the adapter and device: if they are garbage collected Chrome drops
+  // the GPU instance and the device is lost ("no valid external Instance").
+  GPU_REFS.push(adapter, device);
+  const ctx = glCanvas.getContext("webgpu");
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: "premultiplied" });
+  const module = device.createShaderModule({ code: WGSL });
+  const blend = { color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" } };
+  const ubuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const layout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] });
+  const bind = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: ubuf } }] });
+  const pl = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+  const pipe = (vs, fs, stride, attrs) => device.createRenderPipeline({
+    layout: pl,
+    vertex: { module, entryPoint: vs, buffers: [{ arrayStride: stride, stepMode: "instance", attributes: attrs }] },
+    fragment: { module, entryPoint: fs, targets: [{ format, blend }] },
+    primitive: { topology: "triangle-list" },
+  });
+  const edgePipe = pipe("ve", "fe", 36, [
+    { shaderLocation: 0, offset: 0, format: "float32x4" }, { shaderLocation: 1, offset: 16, format: "float32x4" }, { shaderLocation: 2, offset: 32, format: "float32" }]);
+  const nodePipe = pipe("vn", "fn_", 40, [
+    { shaderLocation: 0, offset: 0, format: "float32x4" }, { shaderLocation: 1, offset: 16, format: "float32x4" }, { shaderLocation: 2, offset: 32, format: "float32x2" }]);
+  const bufs = { e: null, n: null, eSize: 0, nSize: 0 };
+  const ensure = (key, bytes) => {
+    if (bufs[key + "Size"] >= bytes) return;
+    bufs[key]?.destroy();
+    const size = Math.max(4096, 2 ** Math.ceil(Math.log2(bytes)));
+    bufs[key] = device.createBuffer({ size, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    bufs[key + "Size"] = size;
+  };
+  let lost = false;
+  window.__ccpGpu = device; // lets a test simulate a lost device
+  device.lost.then((info) => { lost = true; console.warn("webgpu device lost:", info.reason, info.message); });
+  return {
+    name: "webgpu",
+    get lost() { return lost; },
+    draw(edgeData, edgeCount, nodeData, nodeCount, w, h, dpr) {
+      device.queue.writeBuffer(ubuf, 0, new Float32Array([w, h, dpr, performance.now() / 1000, S.cam.x, S.cam.y, S.cam.z, 0]));
+      if (edgeCount) { ensure("e", edgeCount * 36); device.queue.writeBuffer(bufs.e, 0, edgeData, 0, edgeCount * 9); }
+      if (nodeCount) { ensure("n", nodeCount * 40); device.queue.writeBuffer(bufs.n, 0, nodeData, 0, nodeCount * 10); }
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
+      pass.setBindGroup(0, bind);
+      if (edgeCount) { pass.setPipeline(edgePipe); pass.setVertexBuffer(0, bufs.e); pass.draw(6, edgeCount); }
+      if (nodeCount) { pass.setPipeline(nodePipe); pass.setVertexBuffer(0, bufs.n); pass.draw(6, nodeCount); }
+      pass.end();
+      device.queue.submit([enc.finish()]);
+    },
+  };
+}
+
+let gpuRetries = 0, recovering = false;
+function recoverRenderer() {
+  if (recovering) return;
+  recovering = true;
+  freshCanvas();
+  R = init2D();
+  $("gpu").textContent = "canvas 2d (gpu lost, retrying)";
+  if (gpuRetries++ >= 3) { $("gpu").textContent = "canvas 2d (gpu lost)"; recovering = false; return; }
+  setTimeout(async () => {
+    try {
+      freshCanvas();
+      const g = await initGPU();
+      R = g ?? init2D();
+    } catch (e) { console.warn(e); freshCanvas(); R = init2D(); }
+    $("gpu").textContent = R.name;
+    recovering = false;
+  }, 1000);
+}
+
+function init2D() {
+  const ctx = glCanvas.getContext("2d");
+  if (!ctx) throw new Error("no 2d context");
+  return {
+    name: "canvas 2d",
+    lost: false,
+    draw(E, ec, N, nc, w, h, dpr) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const sx = (x) => (x - S.cam.x) * S.cam.z + w / 2, sy = (y) => (y - S.cam.y) * S.cam.z + h / 2;
+      const col = (r, g, b, a) => `rgba(${r * 255 | 0},${g * 255 | 0},${b * 255 | 0},${a})`;
+      for (let i = 0; i < ec; i++) {
+        const o = i * 9;
+        ctx.strokeStyle = col(E[o + 4], E[o + 5], E[o + 6], E[o + 7]);
+        ctx.lineWidth = E[o + 8];
+        ctx.beginPath(); ctx.moveTo(sx(E[o]), sy(E[o + 1])); ctx.lineTo(sx(E[o + 2]), sy(E[o + 3])); ctx.stroke();
+      }
+      for (let i = 0; i < nc; i++) {
+        const o = i * 10, x = sx(N[o]), y = sy(N[o + 1]), r = Math.max(N[o + 2] * S.cam.z, 1.6);
+        const c = col(N[o + 4], N[o + 5], N[o + 6], N[o + 7]);
+        if (N[o + 9] > 0.5) { ctx.strokeStyle = c; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke(); continue; }
+        if (N[o + 3] > 0) { ctx.shadowColor = c; ctx.shadowBlur = 18 * N[o + 3]; }
+        ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+        ctx.shadowBlur = 0;
+        if (N[o + 8] > 0) { ctx.strokeStyle = `rgba(240,238,230,${N[o + 8]})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, r + 2.6, 0, 7); ctx.stroke(); }
+      }
+    },
+  };
+}
+
+/* ================= graph + layout ================= */
+function topFolder(id) { const p = id.split("/"); return p.length < 2 ? "(root)" : p[0] === "src" && p.length > 2 ? p[0] + "/" + p[1] : p[0]; }
+
+function setGraph(doc) {
+  const reset = doc.root !== S.root;
+  if (reset) { S.nodes.clear(); S.root = doc.root; S.marks.clear(); }
+  const folders = [...new Set(doc.nodes.map((n) => topFolder(n.id)))].sort();
+  const keep = new Set(doc.nodes.map((n) => n.id));
+  for (const id of [...S.nodes.keys()]) if (!keep.has(id)) S.nodes.delete(id);
+  S.adj = new Map(doc.nodes.map((n) => [n.id, new Set()]));
+  const indeg = new Map();
+  for (const e of doc.edges) {
+    if (e.source === e.target || !S.adj.has(e.source) || !S.adj.has(e.target)) continue;
+    S.adj.get(e.source).add(e.target); S.adj.get(e.target).add(e.source);
+    indeg.set(e.target, (indeg.get(e.target) ?? 0) + 1);
+  }
+  let fresh = 0;
+  doc.nodes.forEach((n, i) => {
+    let node = S.nodes.get(n.id);
+    const folder = folders.indexOf(topFolder(n.id));
+    if (!node) {
+      // next to a placed neighbour when there is one, else on a spiral by folder
+      const nb = [...S.adj.get(n.id)].map((id) => S.nodes.get(id)).find(Boolean);
+      const a = i * 2.39996, rad = 14 * Math.sqrt(i + 1);
+      const ang = (folder / Math.max(1, folders.length)) * Math.PI * 2;
+      node = nb
+        ? { x: nb.x + (Math.random() - 0.5) * 60, y: nb.y + (Math.random() - 0.5) * 60 }
+        : { x: Math.cos(ang) * 260 + Math.cos(a) * rad * 0.6, y: Math.sin(ang) * 260 + Math.sin(a) * rad * 0.6 };
+      Object.assign(node, { id: n.id, vx: 0, vy: 0, mob: 1, born: performance.now() });
+      S.nodes.set(n.id, node);
+      fresh++;
+    } else node.mob = 0.12; // settled files barely move
+    node.folder = folder;
+    node.r = 3 + Math.sqrt(indeg.get(n.id) ?? 0) * 1.5;
+  });
+  S.edges = doc.edges.filter((e) => S.nodes.has(e.source) && S.nodes.has(e.target) && e.source !== e.target)
+    .map((e) => ({ s: S.nodes.get(e.source), t: S.nodes.get(e.target) }));
+  if (reset) {
+    S.alpha = 1;
+    S.autoFit = true;
+    for (let i = 0; i < 220; i++) tick(); // settle most of it before the first frame
+    fit(true);
+  } else if (fresh) S.alpha = Math.max(S.alpha, 0.3);
+}
+
+const CELL = 140, CUT2 = 420 * 420;
+function tick() {
+  const nodes = [...S.nodes.values()];
+  if (!nodes.length || S.alpha < 0.005) return;
+  const a = S.alpha;
+  const grid = new Map();
+  for (const n of nodes) {
+    const k = ((n.x / CELL) | 0) + "," + ((n.y / CELL) | 0);
+    (grid.get(k) ?? grid.set(k, []).get(k)).push(n);
+  }
+  for (const n of nodes) {
+    const cx = (n.x / CELL) | 0, cy = (n.y / CELL) | 0;
+    for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) {
+      const cell = grid.get(cx + dx + "," + (cy + dy));
+      if (!cell) continue;
+      for (const m of cell) {
+        if (m === n) continue;
+        let x = n.x - m.x, y = n.y - m.y, d2 = x * x + y * y;
+        if (d2 > CUT2) continue;
+        if (d2 < 1) { x = Math.random() - 0.5; y = Math.random() - 0.5; d2 = 1; }
+        const f = (2600 * a) / d2;
+        n.vx += x * f; n.vy += y * f;
+      }
+    }
+  }
+  for (const { s, t } of S.edges) {
+    const x = t.x - s.x, y = t.y - s.y, d = Math.sqrt(x * x + y * y) || 1;
+    const f = ((d - 110) / d) * 0.035 * a;
+    s.vx += x * f; s.vy += y * f; t.vx -= x * f; t.vy -= y * f;
+  }
+  for (const n of nodes) {
+    n.vx -= n.x * 0.004 * a; n.vy -= n.y * 0.004 * a;
+    const m = n.mob;
+    n.x += Math.max(-40, Math.min(40, n.vx * m)); n.y += Math.max(-40, Math.min(40, n.vy * m));
+    n.vx *= 0.55; n.vy *= 0.55;
+    if (n.mob < 1 && n.mob > 0.12) n.mob *= 0.995;
+  }
+  S.alpha *= 0.985;
+  if (S.alpha < 0.02) {
+    S.alpha = 0;
+    for (const n of nodes) n.mob = 0.12;
+    if (S.autoFit) { S.autoFit = false; fit(false); } // frame the settled graph once
+  }
+}
+
+function visibleNodes() {
+  if (!S.focus) return null;
+  const set = new Set();
+  for (const id of S.marks.keys()) {
+    if (!S.nodes.has(id)) continue;
+    set.add(id);
+    [...(S.adj.get(id) ?? [])].sort((a, b) => (S.nodes.get(b)?.r ?? 0) - (S.nodes.get(a)?.r ?? 0)).slice(0, NEIGHBORS).forEach((n) => set.add(n));
+  }
+  return set.size ? set : null;
+}
+
+function fit(instant) {
+  const vis = visibleNodes();
+  const list = [...S.nodes.values()].filter((n) => !vis || vis.has(n.id));
+  if (!list.length) return;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const n of list) { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x); y1 = Math.max(y1, n.y); }
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const z = Math.min(2.2, Math.min((w - 160) / Math.max(1, x1 - x0), (h - 160) / Math.max(1, y1 - y0)));
+  const to = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, z };
+  if (instant) Object.assign(S.cam, to); else S.camTo = to;
+}
+
+/* ================= activity ================= */
+const filesOf = (a) => [...new Set([...(a.edited ?? []), ...(a.added ?? []), ...(a.modified ?? []), ...(a.files ?? [])])];
+const kindOf = (a) => a.cmd === "git" ? "repo" : a.cmd === "fs" ? ((a.added?.length ?? 0) && !(a.modified?.length ?? 0) ? "added" : "changed") : a.edited?.length ? "edit" : "read";
+const colorOf = (a) => { const k = kindOf(a); return k === "repo" ? REPO : MARK[k]; };
+const isRepo = (a) => a.cmd === "fs" || a.cmd === "git";
+const unnamed = (n) => /^claude(-[0-9a-f]{6})?$/.test(n) || n === "you";
+const shownName = (n) => (/^claude-[0-9a-f]{6}$/.test(n) ? "claude" : n);
+const agentOf = (a) => (isRepo(a) ? null : a.agent ?? "claude");
+const cmdText = (a) => a.cmd === "agent" && a.args.includes("--done") ? `${a.agent} is done` : cmdText_(a);
+const cmdText_ = (a) => (isRepo(a) ? `${a.cmd} ${a.args}` : TOOL_EVENTS.has(a.cmd) ? `${a.cmd[0].toUpperCase()}${a.cmd.slice(1)} ${a.args}` : `ccp ${a.cmd} ${a.args}`).slice(0, 80);
+
+function digest(doc) {
+  const now = doc.updated;
+  S.marks.clear();
+  for (const a of doc.activity) {
+    if (now - a.t > MARK_WINDOW) continue;
+    if (a.cmd === "fs") { (a.modified ?? []).forEach((f) => S.marks.set(f, { kind: "changed", t: a.t })); (a.added ?? []).forEach((f) => S.marks.set(f, { kind: "added", t: a.t })); }
+    else if (a.cmd !== "git") {
+      // a later read keeps an edit (or change) visible: it only refreshes the time
+      a.files.filter((f) => !a.edited.includes(f)).forEach((f) => { const m = S.marks.get(f); S.marks.set(f, m && m.kind !== "read" ? { kind: m.kind, t: a.t } : { kind: "read", t: a.t }); });
+      a.edited.forEach((f) => S.marks.set(f, { kind: "edit", t: a.t }));
+    }
+  }
+  S.agentColor = new Map();
+  for (const a of doc.activity) { const n = agentOf(a); if (n && !S.agentColor.has(n)) S.agentColor.set(n, AGENT_COLORS[S.agentColor.size % AGENT_COLORS.length]); }
+  const last = new Map(), tasks = new Map(), steps = new Map();
+  for (const a of doc.activity) {
+    const n = agentOf(a); if (!n) continue;
+    if (a.cmd === "agent") { const t = a.args.split("--task ")[1]; if (t) tasks.set(n, t.trim()); }
+    const f = filesOf(a);
+    last.set(n, { file: f[0] ?? last.get(n)?.file ?? null, t: a.t });
+    if (a.cmd === "map" || a.cmd === "overview" || a.cmd === "check") continue;
+    const st = steps.get(n) ?? []; for (const x of f.slice(0, 2)) if (st.at(-1) !== x) st.push(x); steps.set(n, st);
+  }
+  // finished (`ccp agent --done`), cleared, or long idle: gone until it acts again
+  const done = doc.done ?? {};
+  // Unregistered sessions (claude-<id>, you) are shown only while active.
+  const gone = (name) => (done[name] ?? 0) >= last.get(name).t || now - last.get(name).t > (unnamed(name) ? AGENT_ACTIVE : AGENT_GONE);
+  S.agents = [...last].filter(([name]) => !gone(name)).map(([name, v]) => ({ name, file: v.file, task: tasks.get(name), active: now - v.t < AGENT_ACTIVE, color: S.agentColor.get(name) }));
+  S.trails = [...steps].filter(([name]) => last.has(name) && !gone(name)).map(([name, st]) => ({ color: S.agentColor.get(name), steps: st.slice(-TRAIL_STEPS) }));
+  const newest = [...doc.activity].reverse().find((a) => filesOf(a).length);
+  S.latest = newest ? filesOf(newest)[0] : null;
+}
+
+/* ================= panels ================= */
+let shownSaved = 0, targetSaved = 0;
+function renderHud(doc) {
+  const acts = doc.activity;
+  const saved = Math.round(acts.reduce((s, a) => s + Math.max(0, (a.alternative ?? 0) - (a.printed ?? 0)), 0) / BYTES_PER_TOKEN);
+  const spent = Math.round(acts.reduce((s, a) => s + (a.printed ?? 0), 0) / BYTES_PER_TOKEN);
+  targetSaved = saved;
+  const count = (k) => [...S.marks.values()].filter((m) => m.kind === k).length;
+  const last = [...acts].reverse().find((a) => !isRepo(a)) ?? acts.at(-1);
+  const pct = saved + spent ? Math.round((100 * saved) / (saved + spent)) : 0;
+  $("hud").innerHTML = `
+    <div class="saved" title="Estimate: what the usual alternative (whole-file reads, grep, raw tool output, Read+Edit) would have put into context, minus what ccp printed, at ~4 bytes per token. map/overview count as zero.">
+      <div class="label">tokens saved</div><div class="big" id="savedNum">${fmt(shownSaved)}</div>
+      <div class="sub">${fmt(spent)} spent · ${pct}% less</div></div>
+    <div class="stats"><span><b>${S.agents.filter((a) => a.active).length}</b> agents</span><span><b>${acts.filter((a) => !isRepo(a)).length}</b> actions</span>
+      <span style="color:${MARK.read}"><b>${count("read")}</b> read</span><span style="color:${MARK.edit}"><b>${count("edit")}</b> edited</span>
+      <span style="color:${MARK.changed}"><b>${count("changed") + count("added")}</b> changed</span></div>
+    ${last ? `<div class="now"><span class="p">❯</span><span class="t" style="border-color:${colorOf(last)}">${esc(cmdText(last))}</span></div>` : ""}
+    <ul class="roster">${S.agents.map((a) => `<li class="${a.active ? "on" : ""}" style="--c:${a.color}"><span class="ic">${icon(a.name, 14)}</span><span title="${unnamed(a.name) ? "not registered: ccp agent &lt;name&gt;" : ""}">${esc(shownName(a.name))}</span><span class="at">@ ${esc(a.file ? base(a.file) : "—")}</span><span class="task">${esc(a.task ?? "")}</span></li>`).join("")}</ul>`;
+}
+
+let logKey = "";
+function renderLog(doc) {
+  const entries = [...doc.activity].reverse().slice(0, 80);
+  const key = entries.length + ":" + (entries[0]?.t ?? 0);
+  if (key === logKey) return;
+  const freshFrom = Number(logKey.split(":")[1] ?? 0);
+  logKey = key;
+  if (!entries.length) { $("log").innerHTML = `<li class="empty">No activity yet. Run any ccp command in this project, or <code>ccp watch</code>.</li>`; return; }
+  $("log").innerHTML = entries.map((a) => {
+    const files = filesOf(a), sv = (a.alternative ?? 0) - (a.printed ?? 0), who = agentOf(a);
+    return `<li class="entry ${freshFrom && a.t > freshFrom ? "fresh" : ""}">
+      <div class="row"><span class="time">${clock(a.t)}</span><span class="cmd" style="color:${colorOf(a)}">${esc(a.cmd)}</span><span class="args" title="${esc(a.args)}">${esc(a.args)}</span>${sv > 0 ? `<span class="sv">−${Math.round(sv / BYTES_PER_TOKEN).toLocaleString()}</span>` : ""}</div>
+      ${who ? `<div class="who" style="--c:${S.agentColor.get(who)}">${icon(who, 12)} ${esc(shownName(who))}</div>` : ""}
+      ${files.length ? `<div class="files">${files.slice(0, 8).map((f) => `<button data-id="${esc(f)}" title="${esc(f)}">${esc(base(f))}</button>`).join("")}${files.length > 8 ? `<span>+${files.length - 8}</span>` : ""}</div>` : ""}
+    </li>`;
+  }).join("");
+}
+
+function renderBadges() {
+  const host = $("badges");
+  const want = new Set(S.agents.map((a) => a.name));
+  for (const el of [...host.children]) if (!want.has(el.dataset.name)) el.remove();
+  for (const a of S.agents) {
+    let el = host.querySelector(`[data-name="${CSS.escape(a.name)}"]`);
+    if (!el) { el = document.createElement("div"); el.className = "badge"; el.dataset.name = a.name; host.append(el); }
+    el.style.setProperty("--c", a.color);
+    el.classList.toggle("idle", !a.active);
+    el.classList.toggle("anon", unnamed(a.name));
+    el.title = unnamed(a.name) ? `${a.name}: not registered (ccp agent <name>)` : a.name;
+    const html = `${icon(a.name)}<b>${esc(shownName(a.name))}</b>`;
+    if (el.innerHTML !== html) el.innerHTML = html;
+  }
+}
+
+$("legend").innerHTML = Object.entries(MARK).map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join("") + `<span><i style="background:${REPO}"></i>repo</span>`;
+$("log").addEventListener("click", (e) => { const id = e.target.closest("button[data-id]")?.dataset.id; if (id) focusNode(id, true); });
+$("follow").onchange = (e) => (S.follow = e.target.checked);
+$("focus").onchange = (e) => { S.focus = e.target.checked; fit(false); };
+$("clear").onclick = async () => {
+  if (!confirm("Clear this project's ccp history?")) return;
+  try { await fetch("/ccp-clear", { method: "POST" }); } catch {}
+  logKey = ""; S.lastT = -1; S.shocks = [];
+};
+$("idle").onclick = async () => {
+  try { await fetch("/ccp-prune", { method: "POST" }); } catch {}
+  S.lastT = -1; // re-read now
+  poll();
+};
+$("pause").onchange = (e) => { S.paused = e.target.checked; $("dot").classList.toggle("off", S.paused); };
+
+function focusNode(id, force) {
+  const n = S.nodes.get(id);
+  if (!n) return;
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const px = (n.x - S.cam.x) * S.cam.z + w / 2, py = (n.y - S.cam.y) * S.cam.z + h / 2;
+  const onScreen = px > w * 0.18 && px < w * 0.82 && py > h * 0.18 && py < h * 0.82;
+  const now = performance.now();
+  if (!force && (onScreen || now - S.lastMove < 2500 || now < S.userUntil)) return;
+  S.lastMove = now;
+  S.camTo = { x: n.x, y: n.y, z: force ? Math.max(S.cam.z, 1.1) : S.cam.z };
+}
+
+/* ================= polling ================= */
+async function poll() {
+  if (S.paused) return;
+  let doc;
+  try {
+    const res = await fetch(`/ccp-live.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) return;
+    doc = await res.json();
+  } catch { return; }
+  if (!doc || !Array.isArray(doc.nodes) || !Array.isArray(doc.activity)) return;
+  $("wait").style.display = "none";
+  const lastT = doc.activity.at(-1)?.t ?? 0;
+  if (doc.root === S.root && doc.fingerprint === S.fingerprint && lastT === S.lastT) return; // nothing new
+  const graphChanged = doc.root !== S.root || doc.fingerprint !== S.fingerprint;
+  const firstLoad = doc.root !== S.root;
+  if (graphChanged) setGraph(doc);
+  const fresh = firstLoad ? [] : doc.activity.filter((a) => a.t > S.lastT);
+  S.doc = doc; S.fingerprint = doc.fingerprint; S.lastT = lastT;
+  $("proj").textContent = doc.root.replace(/^\/home\/[^/]+/, "~");
+  document.title = `ccp live · ${base(doc.root)}`;
+  digest(doc);
+  renderHud(doc); renderLog(doc); renderBadges();
+  // only the newest event pulses; a burst gets no rings at all
+  const newest = [...fresh].reverse().find((a) => filesOf(a).length);
+  if (newest) {
+    const color = rgb(colorOf(newest));
+    const calm = fresh.length <= 2;
+    for (const id of filesOf(newest).slice(0, calm ? 3 : 1)) S.shocks.push({ id, color, t: performance.now(), ring: calm });
+    if (S.follow) focusNode(filesOf(newest)[0], false);
+  }
+  if (S.focus && graphChanged) fit(false);
+}
+
+/* ================= frame ================= */
+const eBuf = { data: new Float32Array(9 * 4096) }, nBuf = { data: new Float32Array(10 * 4096) };
+function grow(buf, floats) { if (buf.data.length < floats) buf.data = new Float32Array(2 ** Math.ceil(Math.log2(floats))); return buf.data; }
+
+function frame(t) {
+  requestAnimationFrame(frame);
+  try { draw(t); } catch (e) { console.warn("frame", e); }
+}
+
+function draw(t) {
+  if (!R) return;
+  if (R.lost) recoverRenderer();
+  const dpr = window.devicePixelRatio || 1, w = stage.clientWidth, h = stage.clientHeight;
+  for (const c of [glCanvas, labelCanvas]) if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  if (S.alpha > 0) { tick(); tick(); }
+  if (S.camTo) {
+    const k = 0.08;
+    S.cam.x += (S.camTo.x - S.cam.x) * k; S.cam.y += (S.camTo.y - S.cam.y) * k; S.cam.z += (S.camTo.z - S.cam.z) * k;
+    if (Math.abs(S.camTo.x - S.cam.x) + Math.abs(S.camTo.y - S.cam.y) < 0.5 && Math.abs(S.camTo.z - S.cam.z) < 0.002) S.camTo = null;
+  }
+  const g = $("grid"); const gs = 28 * S.cam.z;
+  g.style.backgroundSize = `${gs}px ${gs}px`;
+  g.style.backgroundPosition = `${(w / 2 - S.cam.x * S.cam.z) % gs}px ${(h / 2 - S.cam.y * S.cam.z) % gs}px`;
+
+  const vis = visibleNodes();
+  const shown = (n) => !vis || vis.has(n.id);
+  const touched = (n) => S.marks.has(n.id);
+  const now = S.doc?.updated ?? Date.now();
+
+  // edges: faint web; edges between touched files brighter
+  let E = grow(eBuf, 9 * (S.edges.length + 200)), ec = 0;
+  const pushE = (ax, ay, bx, by, c, a, wd) => { const o = ec++ * 9; E[o] = ax; E[o + 1] = ay; E[o + 2] = bx; E[o + 3] = by; E[o + 4] = c[0]; E[o + 5] = c[1]; E[o + 6] = c[2]; E[o + 7] = a; E[o + 8] = wd; };
+  const web = rgb("#8a8478");
+  for (const { s, t: tt } of S.edges) {
+    if (!shown(s) || !shown(tt)) continue;
+    const hot = touched(s) && touched(tt);
+    const near = S.hover && (s.id === S.hover || tt.id === S.hover);
+    pushE(s.x, s.y, tt.x, tt.y, near ? rgb("#d4a27f") : web, near ? 0.7 : hot ? 0.32 : vis ? 0.14 : 0.06, near ? 1.4 : 1);
+  }
+  // agent trails
+  const packets = [];
+  for (const tr of S.trails) {
+    const c = rgb(tr.color), st = tr.steps.filter((id) => S.nodes.has(id));
+    for (let i = 1; i < st.length; i++) {
+      const a = S.nodes.get(st[i - 1]), b = S.nodes.get(st[i]), age = (st.length - 1 - i) / Math.max(1, st.length - 1);
+      pushE(a.x, a.y, b.x, b.y, c, 0.85 - age * 0.65, 1.8);
+      if (age < 0.35) for (let k = 0; k < 2; k++) { const f = (t / 1400 + k / 2 + i * 0.13) % 1; packets.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, c, a: 1 - age }); }
+    }
+  }
+
+  // nodes
+  let N = grow(nBuf, 10 * (S.nodes.size + packets.length + S.shocks.length + 8)), nc = 0;
+  const pushN = (x, y, r, glow, c, a, ring, hollow) => { const o = nc++ * 10; N[o] = x; N[o + 1] = y; N[o + 2] = r; N[o + 3] = glow; N[o + 4] = c[0]; N[o + 5] = c[1]; N[o + 6] = c[2]; N[o + 7] = a; N[o + 8] = ring; N[o + 9] = hollow; };
+  const folderRgb = FOLDERS.map(rgb);
+  const breath = 0.6 + 0.4 * Math.sin(t / 500);
+  const order = [...S.nodes.values()].filter(shown).sort((a, b) => (touched(a) ? 1 : 0) - (touched(b) ? 1 : 0));
+  for (const n of order) {
+    const m = S.marks.get(n.id);
+    const grow_ = Math.min(1, (t - (n.born ?? 0)) / 600);
+    const r = n.r * (0.3 + 0.7 * grow_);
+    if (!m) { pushN(n.x, n.y, r, 0, folderRgb[n.folder % folderRgb.length], vis ? 0.75 : 0.5, 0, 0); continue; }
+    const recent = 1 - Math.min(1, (now - m.t) / MARK_WINDOW);
+    const latest = n.id === S.latest;
+    pushN(n.x, n.y, r + (latest ? 1.5 : 0.5), latest ? 1.4 * breath : 0.35 * recent, rgb(MARK[m.kind]), 0.55 + 0.45 * recent, latest ? 0.9 : n.id === S.hover ? 0.7 : 0, 0);
+  }
+  for (const p of packets) pushN(p.x, p.y, 2.2 / Math.max(S.cam.z, 0.4), 1.2, p.c, p.a, 0, 0);
+  S.shocks = S.shocks.filter((s) => t - s.t < 1400);
+  for (const s of S.shocks) {
+    const n = S.nodes.get(s.id); if (!n || !shown(n)) continue;
+    const k = (t - s.t) / 1400, e = 1 - Math.pow(1 - k, 3);
+    if (s.ring) pushN(n.x, n.y, n.r + (e * 46) / Math.max(S.cam.z, 0.3), 0, s.color, 0.8 * (1 - k), 0, 1);
+    pushN(n.x, n.y, n.r * (1 + 0.6 * Math.sin(Math.PI * Math.min(1, k * 2))), 1.6 * (1 - k), s.color, 1, 0, 0);
+  }
+  try { R.draw(E, ec, N, nc, w, h, dpr); } catch (e) { console.warn("render", e); recoverRenderer(); }
+
+  // labels: touched files, hover, and big hubs when zoomed in
+  const lc = labelCanvas.getContext("2d");
+  lc.setTransform(dpr, 0, 0, dpr, 0, 0); lc.clearRect(0, 0, w, h);
+  lc.textAlign = "center"; lc.textBaseline = "top";
+  const sx = (x) => (x - S.cam.x) * S.cam.z + w / 2, sy = (y) => (y - S.cam.y) * S.cam.z + h / 2;
+  // Most important first (newest file, hover, then most recent marks, then
+  // hubs); a label that would overlap one already drawn is skipped.
+  const cand = [];
+  for (const n of order) {
+    const m = S.marks.get(n.id), hub = S.cam.z > 1.3 && n.r > 7;
+    if (!m && n.id !== S.hover && !hub) continue;
+    const prio = n.id === S.latest ? 3e15 : n.id === S.hover ? 2e15 : m ? m.t : n.r;
+    cand.push([prio, n, m]);
+  }
+  cand.sort((a, b) => b[0] - a[0]);
+  const boxes = [];
+  for (const [, n, m] of cand) {
+    if (boxes.length >= 60) break;
+    const x = sx(n.x), y = sy(n.y) + Math.max(n.r * S.cam.z, 2) + 5;
+    if (x < -50 || x > w + 50 || y < -20 || y > h + 20) continue;
+    const latest = n.id === S.latest;
+    lc.font = `${latest ? "600 " : ""}${latest ? 12 : 11}px ui-sans-serif, system-ui, sans-serif`;
+    const text = base(n.id), tw = lc.measureText(text).width;
+    const box = [x - tw / 2 - 3, y - 1, x + tw / 2 + 3, y + 14];
+    if (!latest && n.id !== S.hover && boxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+    boxes.push(box);
+    lc.fillStyle = latest || n.id === S.hover ? "#f0eee6" : m ? "rgba(240,238,230,0.78)" : "rgba(168,165,155,0.7)";
+    lc.shadowColor = "#1a1915"; lc.shadowBlur = 4;
+    lc.fillText(text, x, y);
+  }
+  lc.shadowBlur = 0;
+
+  // agent badges ride above their file; several on one file stack up
+  const stack = new Map();
+  for (const a of S.agents) {
+    const el = $("badges").querySelector(`[data-name="${CSS.escape(a.name)}"]`);
+    if (!el) continue;
+    const n = a.file && S.nodes.get(a.file);
+    if (!n || !shown(n)) { el.style.opacity = "0"; continue; }
+    const k = stack.get(n.id) ?? 0; stack.set(n.id, k + 1);
+    el.style.opacity = "1";
+    el.style.transform = `translate(${Math.round(sx(n.x))}px, ${Math.round(sy(n.y) - Math.max(n.r * S.cam.z, 2) - 10 - k * 22)}px) translate(-50%, -100%)`;
+  }
+
+  // count-up for tokens saved
+  if (shownSaved !== targetSaved) {
+    shownSaved += Math.ceil((targetSaved - shownSaved) * 0.12) || (targetSaved > shownSaved ? 1 : -1);
+    if (Math.abs(targetSaved - shownSaved) < 2) shownSaved = targetSaved;
+    const el = $("savedNum"); if (el) el.textContent = fmt(shownSaved);
+  }
+}
+
+/* ================= input ================= */
+let drag = null;
+stage.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, cx: S.cam.x, cy: S.cam.y }; stage.classList.add("drag"); stage.setPointerCapture(e.pointerId); S.camTo = null; S.autoFit = false; S.userUntil = performance.now() + 8000; });
+stage.addEventListener("pointerup", () => { drag = null; stage.classList.remove("drag"); });
+stage.addEventListener("pointermove", (e) => {
+  if (drag) { S.cam.x = drag.cx - (e.clientX - drag.x) / S.cam.z; S.cam.y = drag.cy - (e.clientY - drag.y) / S.cam.z; return; }
+  const rect = stage.getBoundingClientRect(), w = rect.width, h = rect.height;
+  const wx = (e.clientX - rect.left - w / 2) / S.cam.z + S.cam.x, wy = (e.clientY - rect.top - h / 2) / S.cam.z + S.cam.y;
+  const vis = visibleNodes();
+  let best = null, bd = Infinity;
+  for (const n of S.nodes.values()) {
+    if (vis && !vis.has(n.id)) continue;
+    const d = Math.hypot(n.x - wx, n.y - wy);
+    if (d < bd && d < Math.max(n.r + 4, 10 / S.cam.z)) { bd = d; best = n; }
+  }
+  S.hover = best?.id ?? null;
+  const tip = $("tip");
+  if (best) { tip.style.display = "block"; tip.style.left = e.clientX + 14 + "px"; tip.style.top = e.clientY + 12 + "px"; tip.textContent = best.id + ` · ${S.adj.get(best.id)?.size ?? 0} links`; }
+  else tip.style.display = "none";
+});
+stage.addEventListener("pointerleave", () => { S.hover = null; $("tip").style.display = "none"; });
+stage.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const rect = stage.getBoundingClientRect();
+  const mx = e.clientX - rect.left - rect.width / 2, my = e.clientY - rect.top - rect.height / 2;
+  const wx = mx / S.cam.z + S.cam.x, wy = my / S.cam.z + S.cam.y;
+  S.cam.z = Math.min(6, Math.max(0.05, S.cam.z * Math.exp(-e.deltaY * 0.0015)));
+  S.cam.x = wx - mx / S.cam.z; S.cam.y = wy - my / S.cam.z;
+  S.camTo = null; S.userUntil = performance.now() + 8000;
+}, { passive: false });
+stage.addEventListener("dblclick", () => fit(false));
+
+/* ================= start ================= */
+(async () => {
+  try { R = await initGPU(); } catch (e) { console.warn("webgpu unavailable", e); }
+  R ??= init2D();
+  $("gpu").textContent = R.name;
+  requestAnimationFrame(frame);
+  await poll();
+  setInterval(poll, POLL_MS);
+})();
+</script>
+</body>
+</html>

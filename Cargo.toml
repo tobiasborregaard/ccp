@@ -1,0 +1,29 @@
+[package]
+name = "ccp"
+version = "0.3.0"
+edition = "2024"
+description = "Token-efficient code understanding CLI for Claude Code"
+
+[[bin]]
+name = "ccp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+getrandom = "0.3"
+serde_json = { version = "1", features = ["preserve_order"] }
+clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
+rayon = "1"
+tree-sitter = "0.24"
+tree-sitter-rust = "0.23"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-python = "0.23"
+clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[dev-dependencies]
+serde_json = "1"
