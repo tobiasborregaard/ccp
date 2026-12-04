@@ -563,3 +563,45 @@ fn agents_finish_and_idle_ones_can_be_cleared() {
     assert!(ok && out.contains("other") && !out.contains("worker"), "{out}");
     assert!(feed()["done"]["other"].is_u64());
 }
+
+#[test]
+fn show_and_refs_take_several_targets() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rs");
+    let (ok, out, err) = run_in(&dir, &["show", "Client::new", "start"], "", &[]);
+    assert!(ok, "{err}");
+    let new = out.find("== src/net/client.rs:12-15 Client::new (method)").expect(&out);
+    let start = out.find(" start (fn)").expect(&out);
+    assert!(new < start, "{out}");
+    // a failing target prints its error in place; the others still print
+    let (ok, out, _) = run_in(&dir, &["show", "nosuch", "Client::new"], "", &[]);
+    assert!(ok && out.starts_with("ccp: no definition of `nosuch`") && out.contains("== src/net/client.rs:12-15"), "{out}");
+    let (ok, _, err) = run_in(&dir, &["show", "nosuch", "nothere"], "", &[]);
+    assert!(!ok && err.contains("`nosuch`") && err.contains("`nothere`"), "{err}");
+
+    let (ok, out, err) = run_in(&dir, &["refs", "start", "helper"], "", &[]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("`start`: 1 refs in 1 file\n"), "{out}");
+    has(&out, "`helper`: 3 refs in 3 files");
+    // one target: the header is unchanged
+    let (_, out, _) = run_in(&dir, &["refs", "start"], "", &[]);
+    assert!(out.starts_with("1 refs in 1 file\n"), "{out}");
+}
+
+#[test]
+fn replace_lists_sites_a_struct_change_breaks() {
+    let dir = scratch("impact");
+    std::fs::write(dir.join("a.rs"), "pub struct P {\n    pub x: u8,\n}\n").unwrap();
+    std::fs::write(dir.join("b.rs"), "fn f() -> P {\n    P { x: 1 }\n}\nfn g() -> P {\n    P { x: 1, ..Default::default() }\n}\n").unwrap();
+    let (ok, out, err) = run_in(&dir, &["replace", "P"], "pub struct P {\n    pub x: u8,\n    pub y: u8,\n}\n", &[]);
+    assert!(ok, "{err}");
+    has(&out, "may need updating: 1 struct literal of P (fields +y)");
+    has(&out, "  b.rs:2  P { x: 1 }");
+    assert!(!out.contains("b.rs:5"), "{out}");
+}
+
+#[test]
+fn outline_is_capped_with_a_footer() {
+    let out = ccp(&["outline", "rs", "--limit", "3"]);
+    assert_eq!(out.lines().count(), 4, "{out}");
+    assert!(out.lines().last().unwrap().starts_with("… ") && out.ends_with("more lines (use --limit 0)\n"), "{out}");
+}

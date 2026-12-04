@@ -69,15 +69,16 @@ pub fn apply(place: Place, query: &str, within: &Path, code: &str, force: bool, 
         Place::Before => format!("inserted {added} lines before {} at {}:{first_line}", t.label, display(&t.path)),
         Place::After => format!("inserted {added} lines after {} at {}:{}", t.label, display(&t.path), t.end_line + 2),
     };
+    let hints = crate::impact::report(&crate::impact::project_root(&t.path), &t.path, &src, &new_src).unwrap_or_default();
     if dry_run {
-        return Ok(format!("dry run, not written: {summary}\n"));
+        return Ok(format!("dry run, not written: {summary}\n{hints}"));
     }
     write_preserving(&t.path, &new_src)?;
     live::edited(&t.path, Some(&t.label));
     // The alternative: Read the file, then Edit with the old text as old_string.
     let old_text = if matches!(place, Place::Replace) { t.end - t.start } else { 0 };
     live::alternative((src.len() + old_text) as u64);
-    Ok(format!("{summary}\n"))
+    Ok(format!("{summary}\n{hints}"))
 }
 
 /// Lines of ERROR / MISSING nodes.

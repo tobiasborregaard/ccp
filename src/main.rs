@@ -2,6 +2,7 @@ mod check;
 mod edit;
 mod env;
 mod hook;
+mod impact;
 mod imports;
 mod lang;
 mod live;
@@ -60,24 +61,30 @@ enum Cmd {
         /// Only public / exported symbols.
         #[arg(long = "pub")]
         public: bool,
+        /// Stop after this many output lines (0 = no limit).
+        #[arg(long, default_value_t = 400)]
+        limit: usize,
     },
-    /// Print the source of a symbol: `name`, `Type::method`, `Class.method`,
-    /// or `file:line` for the innermost symbol around a line.
+    /// Print the source of symbols: `name`, `Type::method`, `Class.method`,
+    /// or `file:line` for the innermost symbol around a line. Several
+    /// targets are printed one after another.
     Show {
-        #[arg(add = clap_complete::ArgValueCompleter::new(complete_symbol))]
-        symbol: String,
+        #[arg(required = true, add = clap_complete::ArgValueCompleter::new(complete_symbol))]
+        symbols: Vec<String>,
         /// Where to search (default: .)
         #[arg(long = "in", default_value = ".")]
         within: PathBuf,
-        /// Print every match in full even when there are many.
+        /// Print every match in full even when there are many, and long
+        /// symbols without cutting them off.
         #[arg(long)]
         all: bool,
     },
     /// Where an identifier is used, from the syntax tree (no hits in
-    /// comments or strings). Definition lines are marked `def`.
+    /// comments or strings). Definition lines are marked `def`. Several
+    /// names are reported one after another.
     Refs {
-        #[arg(add = clap_complete::ArgValueCompleter::new(complete_symbol))]
-        name: String,
+        #[arg(required = true, add = clap_complete::ArgValueCompleter::new(complete_symbol))]
+        names: Vec<String>,
         #[arg(long = "in", default_value = ".")]
         within: PathBuf,
         /// Stop after this many hits (0 = no limit).
@@ -246,9 +253,9 @@ fn main() {
     let name = args.first().cloned().unwrap_or_default();
     let result = match cli.cmd {
         Cmd::Map { paths, public, docs, limit, generated } => map(&paths, public, docs, limit, generated),
-        Cmd::Outline { files, public } => outline(&files, public),
-        Cmd::Show { symbol, within, all } => show(&symbol, &within, all),
-        Cmd::Refs { name, within, limit } => refs(&name, &within, limit),
+        Cmd::Outline { files, public, limit } => outline(&files, public).map(|o| cap_lines(o, limit, "--limit 0")),
+        Cmd::Show { symbols, within, all } => each(&symbols, |s| show(s, &within, all)),
+        Cmd::Refs { names, within, limit } => each(&names, |n| refs(n, &within, limit, names.len() > 1)),
         Cmd::Deps { file, root, symbols } => deps(file.as_deref(), &root, symbols),
         Cmd::Overview { root } => overview::overview(&root, is_generated),
         Cmd::Env { cmd } => env_cmd(cmd),
@@ -627,6 +634,46 @@ fn outline(files: &[PathBuf], public: bool) -> anyhow::Result<String> {
 /* SHOW                                                         */
 /* ------------------------------------------------------------ */
 
+/// Runs `f` on each target and concatenates the outputs in order; a target
+/// that fails prints its error in place. Fails only if every target failed.
+/// With one target this is exactly `f`.
+fn each(items: &[String], f: impl Fn(&str) -> anyhow::Result<String>) -> anyhow::Result<String> {
+    if let [one] = items {
+        return f(one);
+    }
+    let mut out = String::new();
+    let mut failed = Vec::new();
+    for item in items {
+        match f(item) {
+            Ok(o) => out.push_str(&o),
+            Err(e) => {
+                let _ = writeln!(out, "ccp: {e:#}");
+                failed.push(format!("{e:#}"));
+            }
+        }
+    }
+    if failed.len() == items.len() {
+        bail!("{}", failed.join("\nccp: "));
+    }
+    Ok(out)
+}
+
+/// The first `limit` lines of `out` (0 = all) and a footer counting the rest.
+fn cap_lines(out: String, limit: usize, how: &str) -> String {
+    let total = out.lines().count();
+    if limit == 0 || total <= limit {
+        return out;
+    }
+    let mut kept: String = out.split_inclusive('\n').take(limit).collect();
+    let _ = writeln!(kept, "… {} more lines (use {how})", total - limit);
+    kept
+}
+
+/// Lines `show` prints before cutting off (`--all` prints everything).
+const SHOW_LINES: usize = 400;
+/// Definitions `show` lists when a name is ambiguous.
+const SHOW_LIST: usize = 30;
+
 fn show(query: &str, within: &Path, all: bool) -> anyhow::Result<String> {
     // a file or directory: its outline is what showing it means
     let as_path = Path::new(query);
@@ -636,7 +683,7 @@ fn show(query: &str, within: &Path, all: bool) -> anyhow::Result<String> {
         if as_path.is_dir() {
             out = format!("{query} is a directory; outline of its files:\n{out}");
         }
-        return Ok(out);
+        return Ok(if all { out } else { cap_lines(out, SHOW_LINES, "--all, or ccp outline on fewer files") });
     }
     let hits = target::resolve(query, within)?;
     if hits.is_empty() {
@@ -646,8 +693,11 @@ fn show(query: &str, within: &Path, all: bool) -> anyhow::Result<String> {
     let mut out = String::new();
     if hits.len() > 3 && !all {
         let _ = writeln!(out, "{} definitions of `{query}`; narrow with Type::name, --in, or --all:", hits.len());
-        for h in &hits {
+        for h in hits.iter().take(SHOW_LIST) {
             let _ = writeln!(out, "  {}:{} {} {}", display(&h.path), h.start_line, h.label, h.sig);
+        }
+        if hits.len() > SHOW_LIST {
+            let _ = writeln!(out, "  … {} more (use --in DIR)", hits.len() - SHOW_LIST);
         }
         return Ok(out);
     }
@@ -663,7 +713,7 @@ fn show(query: &str, within: &Path, all: bool) -> anyhow::Result<String> {
         out.push_str(&src[h.start..h.end]);
         out.push('\n');
     }
-    Ok(out)
+    Ok(if all { out } else { cap_lines(out, SHOW_LINES, "--all, or show FILE:A-B for a range") })
 }
 
 fn env_cmd(cmd: Option<EnvCmd>) -> anyhow::Result<String> {
@@ -699,7 +749,8 @@ const IDENT_KINDS: &[&str] = &[
     "primitive_type",
 ];
 
-fn refs(name: &str, within: &Path, limit: usize) -> anyhow::Result<String> {
+/// `named`: start the header with the name (when several are asked for).
+fn refs(name: &str, within: &Path, limit: usize, named: bool) -> anyhow::Result<String> {
     let files = source_files(within);
     // `import.meta.env`, `process.env.X`, `"some text"`: not one identifier,
     // so match the text on each line instead.
@@ -765,8 +816,12 @@ fn refs(name: &str, within: &Path, limit: usize) -> anyhow::Result<String> {
         bail!("no references to `{name}` under {}{hint}", within.display());
     }
     let mut head = format!("{total} refs in {files_hit} file{}", if files_hit == 1 { "" } else { "s" });
+    if named {
+        head = format!("`{name}`: {head}");
+    }
     if limit > 0 && total > limit {
         let _ = write!(head, " (first {limit} shown; use --in or --limit)");
+        let _ = writeln!(out, "… {} more (use --in DIR or --limit 0)", total - limit);
     }
     Ok(format!("{head}\n{out}"))
 }
