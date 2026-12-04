@@ -102,6 +102,17 @@ pub fn hide_secret(name: &str, sig: String) -> String {
     }
 }
 
+/// One source line with a secret-looking name assigned a string
+/// (`API_KEY = "sk-…"`, `token: 'abc'`) -> its value hidden: `API_KEY = …`.
+pub fn hide_secret_line(line: &str) -> String {
+    let Some(i) = line.find(['=', ':']) else { return line.to_string() };
+    let name = line[..i].trim_end().rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+    if !name.is_empty() && looks_secret(name) && line[i..].contains(['"', '\'', '`']) {
+        format!("{} …", &line[..=i])
+    } else {
+        line.to_string()
+    }
+}
 pub fn truncate(s: String, max: usize) -> String {
     if s.chars().count() <= max {
         return s;

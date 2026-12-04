@@ -31,6 +31,16 @@
   .badge.idle { filter: grayscale(.7) brightness(.7); }
   .badge svg, .roster svg, .entry .who svg { filter: drop-shadow(0 0 3px var(--c)); }
   .badge::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 1px; height: 6px; background: var(--c); opacity: .7; }
+  #snips { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .snip { position: absolute; left: 0; top: 0; min-width: 200px; max-width: 480px; background: rgb(26 25 21 / 0.95);
+    border: 1px solid var(--line); border-left: 2px solid var(--c); border-radius: 6px; box-shadow: 0 8px 28px rgb(0 0 0 / 0.5);
+    font: 11px/1.45 var(--mono); color: var(--text); opacity: 0; will-change: transform, opacity; }
+  .snip .sh { display: flex; gap: 8px; align-items: baseline; padding: 4px 9px; color: var(--muted); font-size: 10px; border-bottom: 1px solid var(--line); }
+  .snip .sh b { color: var(--c); font-weight: 400; }
+  .snip .sh .n { margin-left: auto; color: var(--sage); }
+  .snip pre { margin: 0; padding: 5px 9px 7px; white-space: pre; overflow: hidden; }
+  .snip .ln { display: inline-block; min-width: 3ch; margin-right: 9px; text-align: right; color: var(--muted); opacity: .5; }
+  .snip .more { color: var(--muted); font-style: italic; }
 
   #hud { position: fixed; left: 16px; top: 14px; display: grid; gap: 8px; pointer-events: none; max-width: 560px; }
   .saved { position: relative; justify-self: start; padding: 10px 14px 9px; background: rgb(26 25 21 / 0.72); backdrop-filter: blur(6px); }
@@ -97,6 +107,7 @@
   <canvas id="labels"></canvas>
   <div id="vignette"></div>
   <div id="badges"></div>
+  <div id="snips"></div>
 </div>
 <div id="hud"></div>
 <aside id="side">
@@ -105,6 +116,7 @@
     <label title="Move the camera to each new file when it is off screen"><input type="checkbox" id="follow" checked /> follow</label>
     <label title="Only touched files and their closest neighbours"><input type="checkbox" id="focus" /> focus</label>
     <label title="Stop taking updates"><input type="checkbox" id="pause" /> pause</label>
+    <label title="Pop up the code that ccp edits and Claude's Edit/Write insert"><input type="checkbox" id="code" checked /> code</label>
   </div>
   <div class="tools">
     <div class="legend" id="legend"></div>
@@ -543,6 +555,23 @@ function renderLog(doc) {
   }).join("");
 }
 
+/* ================= code popups ================= */
+// A short view of inserted code, hanging below its file for a few seconds.
+const SNIP_LIFE = 7000, SNIP_FADE = 800, SNIP_KEEP = 3;
+S.snips = []; S.code = true;
+function addSnip(s, a) {
+  const who = agentOf(a);
+  const lines = String(s.text).split("\n");
+  const more = /^… \d+ more lines$/.test(lines.at(-1)) ? lines.pop() : null;
+  const el = document.createElement("div");
+  el.className = "snip";
+  el.style.setProperty("--c", (who && S.agentColor.get(who)) || colorOf(a));
+  el.innerHTML = `<div class="sh"><b>${esc(base(s.file))}:${s.line}</b>${who ? `<span>${esc(shownName(who))}</span>` : ""}<span class="n">+${lines.length + (more ? Number(more.match(/\d+/)[0]) : 0)}</span></div>`
+    + `<pre>${lines.map((l, i) => `<span class="ln">${s.line + i}</span>${esc(l)}`).join("\n")}${more ? `\n<span class="ln"></span><span class="more">${esc(more)}</span>` : ""}</pre>`;
+  $("snips").append(el);
+  S.snips.push({ id: s.file, el, t: performance.now() });
+  while (S.snips.length > SNIP_KEEP) S.snips.shift().el.remove();
+}
 function renderBadges() {
   const host = $("badges");
   const want = new Set(S.agents.map((a) => a.name));
@@ -574,6 +603,7 @@ $("idle").onclick = async () => {
   poll();
 };
 $("pause").onchange = (e) => { S.paused = e.target.checked; $("dot").classList.toggle("off", S.paused); };
+$("code").onchange = (e) => { S.code = e.target.checked; if (!S.code) { S.snips.forEach((p) => p.el.remove()); S.snips = []; } };
 
 function focusNode(id, force) {
   const n = S.nodes.get(id);
@@ -617,6 +647,7 @@ async function poll() {
     for (const id of filesOf(newest).slice(0, calm ? 3 : 1)) S.shocks.push({ id, color, t: performance.now(), ring: calm });
     if (S.follow) focusNode(filesOf(newest)[0], false);
   }
+  if (S.code) for (const a of fresh) for (const s of a.snippets ?? []) addSnip(s, a);
   if (S.focus && graphChanged) fit(false);
 }
 
@@ -739,6 +770,18 @@ function draw(t) {
     el.style.transform = `translate(${Math.round(sx(n.x))}px, ${Math.round(sy(n.y) - Math.max(n.r * S.cam.z, 2) - 10 - k * 22)}px) translate(-50%, -100%)`;
   }
 
+  // code popups hang below their file (below each other on one file) and fade out
+  const nowMs = performance.now(), below = new Map();
+  for (const p of [...S.snips]) {
+    const age = nowMs - p.t;
+    if (age > SNIP_LIFE) { p.el.remove(); S.snips.splice(S.snips.indexOf(p), 1); continue; }
+    const n = S.nodes.get(p.id);
+    if (!n || !shown(n)) { p.el.style.opacity = "0"; continue; }
+    const off = below.get(n.id) ?? 0;
+    below.set(n.id, off + p.el.offsetHeight + 6);
+    p.el.style.opacity = String(Math.max(0, Math.min(1, age / 250, (SNIP_LIFE - age) / SNIP_FADE)));
+    p.el.style.transform = `translate(${Math.round(sx(n.x))}px, ${Math.round(sy(n.y) + Math.max(n.r * S.cam.z, 2) + 24 + off)}px) translate(-50%, 0)`;
+  }
   // count-up for tokens saved
   if (shownSaved !== targetSaved) {
     shownSaved += Math.ceil((targetSaved - shownSaved) * 0.12) || (targetSaved > shownSaved ? 1 : -1);

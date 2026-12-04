@@ -29,6 +29,14 @@ static TOUCHED: Mutex<Vec<(PathBuf, Option<String>, bool)>> = Mutex::new(Vec::ne
 /// "tokens saved" estimate. Commands without a clear alternative add nothing.
 static ALTERNATIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Code the current command inserted, as (file, first line, text): the live
+/// view pops it up next to the file.
+static SNIPPETS: Mutex<Vec<(PathBuf, usize, String)>> = Mutex::new(Vec::new());
+/// A popup shows at most this many lines of this many characters, and a command at most `SNIP_MAX` popups.
+const SNIP_LINES: usize = 12;
+const SNIP_COLS: usize = 120;
+const SNIP_MAX: usize = 4;
+
 pub fn alternative(bytes: u64) {
     ALTERNATIVE.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
 }
@@ -46,6 +54,39 @@ pub fn touch(file: &Path, symbol: Option<&str>) {
 /// Records that the command changed `file`.
 pub fn edited(file: &Path, symbol: Option<&str>) {
     push(file, symbol, true);
+}
+
+/// Records code the command inserted into `file` at `line` (1-based), for the
+/// live view's popup: trimmed to a few lines, secret-looking values hidden,
+/// never for `.env` files.
+pub fn inserted(file: &Path, line: usize, text: &str) {
+    if file.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".env")) {
+        return;
+    }
+    let all: Vec<&str> = text.lines().collect();
+    let first = all.iter().position(|l| !l.trim().is_empty()).unwrap_or(all.len());
+    let last = all.iter().rposition(|l| !l.trim().is_empty()).map_or(first, |i| i + 1);
+    let body = &all[first..last.max(first)];
+    if body.is_empty() {
+        return;
+    }
+    // the common indent goes: a popup is narrow
+    let indent = body.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    let mut lines: Vec<String> = body
+        .iter()
+        .take(SNIP_LINES)
+        .map(|l| {
+            let l = symbols::hide_secret_line(l.get(indent..).unwrap_or(l.trim_start()));
+            if l.chars().count() > SNIP_COLS { format!("{}…", l.chars().take(SNIP_COLS).collect::<String>()) } else { l }
+        })
+        .collect();
+    if body.len() > SNIP_LINES {
+        lines.push(format!("… {} more lines", body.len() - SNIP_LINES));
+    }
+    let abs = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    if let Ok(mut s) = SNIPPETS.lock() {
+        s.push((abs, line + first, lines.join("\n")));
+    }
 }
 
 fn push(file: &Path, symbol: Option<&str>, edit: bool) {
@@ -174,6 +215,12 @@ fn try_update(command: &str, args: &[String], printed: usize) -> Option<()> {
 
     let id = |p: &Path| p.strip_prefix(&root).unwrap_or(p).display().to_string();
     let touched = std::mem::take(&mut *TOUCHED.lock().ok()?);
+    let snippets: Vec<Value> = std::mem::take(&mut *SNIPPETS.lock().ok()?)
+        .into_iter()
+        .filter(|s| s.0.starts_with(&root))
+        .take(SNIP_MAX)
+        .map(|(f, line, text)| json!({ "file": id(&f), "line": line, "text": text }))
+        .collect();
     let own_edits: Vec<String> = touched.iter().filter(|t| t.2).map(|t| id(&t.0)).collect();
 
     // Repo events since the last call: file changes (whoever made them) and
@@ -209,6 +256,7 @@ fn try_update(command: &str, args: &[String], printed: usize) -> Option<()> {
             "agent": agent(),
             "printed": printed,
             "alternative": ALTERNATIVE.load(std::sync::atomic::Ordering::Relaxed),
+            "snippets": snippets,
         }));
     }
     let head_changed = head.as_ref().map(|h| h.0.as_str()) != prev.as_ref().and_then(|p| p["head"].as_str());
@@ -386,4 +434,28 @@ pub fn prune(idle_ms: u64) -> anyhow::Result<String> {
 /// The live view's "clear idle" button: every agent not active right now.
 pub fn prune_current() -> Option<Vec<String>> {
     prune_feed(&live_path()?.canonicalize().ok()?, 60_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inserted_trims_caps_and_hides_secrets() {
+        let f = Path::new("/nowhere/src/a.rs");
+        let body: String = (0..15).map(|i| format!("let v{i} = {i};\n")).collect();
+        inserted(f, 10, &format!("\n\n{body}\n"));
+        inserted(f, 1, "const API_KEY: &str = \"sk-live-123\";\nlet token = \"abc\";\nlet n = 1;");
+        inserted(Path::new("/nowhere/.env"), 1, "SECRET=hunter2");
+        inserted(f, 1, "\n  \n");
+        inserted(f, 5, "    if a {\n        b();\n    }");
+        let s = std::mem::take(&mut *SNIPPETS.lock().unwrap());
+        assert_eq!(s.len(), 3, "{s:?}");
+        // leading blank lines move the start; 12 lines kept, then a count
+        assert_eq!(s[0].1, 12);
+        assert!(s[0].2.starts_with("let v0 = 0;") && s[0].2.ends_with("… 3 more lines"), "{}", s[0].2);
+        assert_eq!(s[1].2, "const API_KEY: …\nlet token = …\nlet n = 1;");
+        // the common indent goes, nested indent stays
+        assert_eq!(s[2].2, "if a {\n    b();\n}");
+    }
 }

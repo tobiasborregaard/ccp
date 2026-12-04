@@ -221,7 +221,22 @@ fn post_tool(input: &Value) {
     let path = PathBuf::from(file);
     match tool {
         "Read" => live::touch(&path, None),
-        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => live::edited(&path, None),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+            live::edited(&path, None);
+            let ti = &input["tool_input"];
+            let texts: Vec<&str> = match tool {
+                "Edit" => ti["new_string"].as_str().into_iter().collect(),
+                "MultiEdit" => ti["edits"].as_array().map(|es| es.iter().filter_map(|e| e["new_string"].as_str()).collect()).unwrap_or_default(),
+                "Write" => ti["content"].as_str().into_iter().collect(),
+                _ => vec![],
+            };
+            // the file is already written: find each new text in it for its line number
+            let now = std::fs::read_to_string(&path).unwrap_or_default();
+            for t in texts {
+                let line = now.find(t).map_or(1, |i| now[..i].matches('\n').count() + 1);
+                live::inserted(&path, line, t);
+            }
+        }
         _ => return,
     }
     let shown = path.file_name().and_then(|n| n.to_str()).unwrap_or(file).to_string();

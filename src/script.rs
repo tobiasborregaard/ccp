@@ -748,6 +748,20 @@ pub fn run(script: &str, within: &Path, force: bool, dry_run: bool) -> anyhow::R
     for (key, label) in &labels {
         live::edited(&states[key].path, label.as_deref());
     }
+    // the new lines of each file, one popup per run of them
+    for key in &order {
+        let st = &states[key];
+        let mut j = 0;
+        while j < st.orig.len() {
+            if st.orig[j].is_none() {
+                let k = (j..st.orig.len()).find(|&k| st.orig[k].is_some()).unwrap_or(st.orig.len());
+                live::inserted(&st.path, j + 1, &st.lines[j..k].join("\n"));
+                j = k;
+            } else {
+                j += 1;
+            }
+        }
+    }
     live::alternative(states.values().map(|s| s.alternative).sum());
 
     if syntax.is_empty() {

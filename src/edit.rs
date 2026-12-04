@@ -75,6 +75,12 @@ pub fn apply(place: Place, query: &str, within: &Path, code: &str, force: bool, 
     }
     write_preserving(&t.path, &new_src)?;
     live::edited(&t.path, Some(&t.label));
+    let at_line = match place {
+        Place::Replace => t.start_line,
+        Place::Before => first_line,
+        Place::After => t.end_line + 2,
+    };
+    live::inserted(&t.path, at_line, code);
     // The alternative: Read the file, then Edit with the old text as old_string.
     let old_text = if matches!(place, Place::Replace) { t.end - t.start } else { 0 };
     live::alternative((src.len() + old_text) as u64);
