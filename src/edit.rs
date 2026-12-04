@@ -81,7 +81,7 @@ pub fn apply(place: Place, query: &str, within: &Path, code: &str, force: bool, 
 }
 
 /// Lines of ERROR / MISSING nodes.
-fn syntax_errors(lang: Lang, src: &str) -> Vec<usize> {
+pub fn syntax_errors(lang: Lang, src: &str) -> Vec<usize> {
     let Some(tree) = lang.parse(src) else { return vec![0] };
     let mut lines = Vec::new();
     walk(tree.root_node(), |n| {
